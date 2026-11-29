@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.8.0", default-features = false, features = [] }
 
 [dependencies]
+async-trait = "0.1"
 directories = "6"
 larder-shaul = "0.1"
 semver = "1"

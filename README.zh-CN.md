@@ -175,6 +175,11 @@ pnpm tauri dev
 顶部的“模拟发布新版本”按钮会把 catalog 版本加一，已安装的行随后显示“升级”入口；风险审批以样式化的
 WebView 弹窗呈现。整个 demo 不需要外部网络。
 
+`elevated-demo` 条目使用 `macos.pkg` 的 installer spec 注册，这样 larder 内置的风险映射会先请求
+`elevation` 审批，再挂起任务。demo 安装器只写一个 marker；“模拟执行提权”会调用 demo 的 Rust 宿主
+命令，通过 `Larder::resume_elevation` 继续。这里不执行真实的系统提权，插件的 resume 命令也仍然不在
+默认权限集中。
+
 ## 许可证
 
 Apache-2.0，见 [LICENSE](LICENSE)。

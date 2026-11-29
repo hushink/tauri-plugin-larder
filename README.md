@@ -184,6 +184,11 @@ and install roots live in persistent per-user directories, so `list_installed` s
 The header's “模拟发布新版本” button bumps the catalog; installed rows then show an “升级” action.
 Risk approvals open in a styled WebView modal. No external network access is required.
 
+The `elevated-demo` component is registered under the `macos.pkg` installer spec so larder's
+built-in risk map asks for `elevation` approval before suspending. The demo installer only writes a
+marker; “模拟执行提权” asks the demo's Rust host command to call `Larder::resume_elevation`. No real
+OS elevation happens, and the plugin's resume commands stay out of the default permission set.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).

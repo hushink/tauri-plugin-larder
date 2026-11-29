@@ -12,12 +12,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use async_trait::async_trait;
 use larder_shaul::ShaulFetcher;
 use sha2::{Digest, Sha256};
 use tauri_plugin_larder::larder::{
-    ArchiveZipInstaller, InstallPlan, Manifest, RiskKind, RiskLevel, RiskPolicy,
+    ArchiveZipInstaller, ElevationAction, ElevationPlan, Error as LarderError, InstallCtx,
+    InstallPlan, InstalledArtifact, InstalledFile, Installer, Manifest, RiskKind, RiskLevel,
+    RiskPolicy,
 };
-use tauri_plugin_larder::{LarderBuilder, LarderExt};
+use tauri_plugin_larder::{LarderBuilder, LarderExt, OutcomeDto};
 use tiny_http::{Header, Response, Server};
 
 /// A demo catalog: ids, display names, and semver versions.
@@ -29,7 +32,18 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("yolo-model", "视觉识别模型 yolo11n-game", "1.3.0"),
     ("qwen-model", "本地大模型 qwen2.5-3b", "2.5.0"),
     ("voice-optional", "语音提示包（可选）", "1.0.0"),
+    ("elevated-demo", "系统组件 · 需要提权", "1.0.0"),
 ];
+
+fn installer_kind(id: &str) -> &'static str {
+    if id == "elevated-demo" {
+        // Larder maps `macos.pkg` to SystemPackageManager + Elevation risks.
+        // The demo installer registered for this kind only writes a marker.
+        "macos.pkg"
+    } else {
+        "archive.zip"
+    }
+}
 
 /// A stable per-user root so `list_installed` survives restarts.
 fn demo_root() -> PathBuf {
@@ -117,7 +131,14 @@ impl DemoServer {
     }
 }
 
-fn manifest(id: &str, name: &str, version: &str, url: &str, sha256: &str) -> String {
+fn manifest(
+    id: &str,
+    name: &str,
+    version: &str,
+    url: &str,
+    sha256: &str,
+    installer_kind: &str,
+) -> String {
     format!(
         r#"
 schema_version = 1
@@ -132,7 +153,7 @@ default_scope = "private"
 id = "app"
 source = {{ url = "{url}" }}
 verify = {{ sha256 = "{sha256}" }}
-installer = {{ kind = "archive.zip" }}
+installer = {{ kind = "{installer_kind}" }}
 "#
     )
 }
@@ -145,11 +166,53 @@ fn build_plan(
     url: &str,
     sha256: &str,
 ) -> InstallPlan {
-    Manifest::from_toml(&manifest(id, name, version, url, sha256))
-        .expect("demo manifest")
-        .plan(id)
-        .expect("demo software")
-        .private_root(root.to_path_buf())
+    Manifest::from_toml(&manifest(
+        id,
+        name,
+        version,
+        url,
+        sha256,
+        installer_kind(id),
+    ))
+    .expect("demo manifest")
+    .plan(id)
+    .expect("demo software")
+    .private_root(root.to_path_buf())
+}
+
+/// A demo installer that declares one elevation action, then writes a marker.
+///
+/// It is registered as `macos.pkg` so larder's built-in risk map asks for
+/// SystemPackageManager + Elevation approval before suspending. No real OS
+/// elevation happens; the demo host resumes the envelope.
+struct ElevatedInstaller;
+
+#[async_trait]
+impl Installer for ElevatedInstaller {
+    fn kind(&self) -> &'static str {
+        "macos.pkg"
+    }
+
+    fn elevation_actions(
+        &self,
+        ctx: &InstallCtx<'_>,
+    ) -> Result<Option<ElevationPlan>, LarderError> {
+        Ok(Some(ElevationPlan::new(vec![ElevationAction::CreateDir {
+            path: ctx.install_root.join("elevated"),
+        }])))
+    }
+
+    async fn install(&self, ctx: &InstallCtx<'_>) -> Result<InstalledArtifact, LarderError> {
+        let elevated = ctx.install_root.join("elevated");
+        std::fs::create_dir_all(&elevated)?;
+        let marker = elevated.join("elevated-marker.txt");
+        std::fs::write(&marker, b"elevated demo")?;
+        Ok(InstalledArtifact {
+            artifact_id: ctx.artifact.id.clone(),
+            files: vec![InstalledFile { path: marker }],
+            directories: vec![elevated],
+        })
+    }
 }
 
 struct DemoState {
@@ -164,6 +227,11 @@ fn simulate_release(
     state: tauri::State<'_, DemoState>,
 ) -> Result<(), String> {
     for (id, name, fallback_version) in CATALOG {
+        // larder's upgrade path does not take elevation handoffs; keep the
+        // elevated demo pinned to its installed version.
+        if *id == "elevated-demo" {
+            continue;
+        }
         let current = app
             .larder()
             .catalog()
@@ -179,6 +247,22 @@ fn simulate_release(
     Ok(())
 }
 
+/// Simulates the host executing the approved envelope, then resumes in Rust.
+///
+/// The plugin's `resume_elevation` command is intentionally not granted to the
+/// WebView; the demo host calls the Rust API instead.
+#[tauri::command]
+async fn simulate_elevation(
+    app: tauri::AppHandle,
+    install_id: String,
+    executed_actions: usize,
+) -> Result<OutcomeDto, String> {
+    app.larder()
+        .resume_elevation(&install_id, executed_actions)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 pub fn run() {
     let root = demo_root();
     let server = DemoServer::start();
@@ -188,6 +272,7 @@ pub fn run() {
     let mut builder = LarderBuilder::new()
         .fetcher(Arc::new(fetcher))
         .installer(Arc::new(ArchiveZipInstaller::new()))
+        .installer(Arc::new(ElevatedInstaller))
         // Rollback deletes files, so the demo asks the UI before doing it.
         .risk_policy(
             RiskPolicy::default().with(RiskKind::DestructiveDelete, RiskLevel::RequireApproval),
@@ -200,7 +285,10 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(DemoState { server, root })
-        .invoke_handler(tauri::generate_handler![simulate_release])
+        .invoke_handler(tauri::generate_handler![
+            simulate_release,
+            simulate_elevation
+        ])
         .plugin(builder.build())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

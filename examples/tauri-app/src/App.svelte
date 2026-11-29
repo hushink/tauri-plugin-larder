@@ -25,6 +25,7 @@
     'yolo-model': { category: '模型文件 · 可替换', type: 'MODEL', size: '88 MB' },
     'qwen-model': { category: '模型文件 · 可替换', type: 'MODEL', size: '2.1 GB' },
     'voice-optional': { category: '可选 · 未启用', type: 'OPTIONAL', size: '12 MB' },
+    'elevated-demo': { category: '系统组件 · 需要提权', type: 'ELEVATED', size: '1 MB' },
   }
 
   let rows = $state([])
@@ -34,6 +35,7 @@
 
   let pending = $derived(rows.filter((row) => row.status === 'downloading').length)
   let currentApproval = $derived(approvals[0] ?? null)
+  let pendingElevation = $state(null)
 
   function push(line) {
     log = [`[${new Date().toLocaleTimeString()}] ${line}`, ...log].slice(0, 100)
@@ -41,6 +43,12 @@
 
   function rowFor(softwareId) {
     return rows.find((row) => row.key === softwareId)
+  }
+
+  function actionTarget(action) {
+    return action.action === 'run-program'
+      ? `${action.program} ${action.args.join(' ')}`
+      : action.path
   }
 
   function latestInstalls(installed) {
@@ -107,11 +115,16 @@
         approvals = [...approvals, request]
       }),
       onElevationRequired((payload) => {
+        const row = payload.softwareId ? rowFor(payload.softwareId) : null
+        if (row) {
+          row.status = 'awaitingElevation'
+          row.elevation = payload
+        }
+        pendingElevation = payload
         push(
           `elevation required for ${payload.kind} ${payload.installId} ` +
             `(${payload.envelope.actions.length} action(s))`,
         )
-        push('run the envelope in an elevated process, then call resumeElevation')
       }),
     ])
 
@@ -131,6 +144,13 @@
         push(`installed ${row.item.name}`)
       } else {
         row.status = 'awaitingElevation'
+        row.elevation = {
+          kind: 'install',
+          installId: reply.installId,
+          softwareId: reply.softwareId,
+          envelope: reply.envelope,
+        }
+        pendingElevation = row.elevation
         push(`install suspended for elevation: ${reply.installId}`)
       }
     } catch (error) {
@@ -263,10 +283,12 @@
     try {
       await cancel()
       approvals = []
+      pendingElevation = null
       for (const row of rows) {
-        if (row.status === 'downloading') {
+        if (row.status === 'downloading' || row.status === 'awaitingElevation') {
           row.status = row.receiptId ? 'ready' : 'notInstalled'
           row.percent = row.receiptId ? 100 : 0
+          row.elevation = null
         }
       }
       push('cancellation requested')
@@ -289,6 +311,41 @@
       push('simulated a new release; installed rows can now upgrade')
     } catch (error) {
       push(`simulate failed: ${error}`)
+    }
+  }
+
+  function openElevation(row) {
+    if (row.elevation) {
+      pendingElevation = row.elevation
+    }
+  }
+
+  function dismissElevation() {
+    pendingElevation = null
+  }
+
+  async function simulateElevation() {
+    const elevation = pendingElevation
+    if (!elevation) {
+      return
+    }
+    try {
+      const outcome = await invoke('simulate_elevation', {
+        installId: elevation.installId,
+        executedActions: elevation.envelope.actions.length,
+      })
+      const row = elevation.softwareId ? rowFor(elevation.softwareId) : null
+      if (row) {
+        row.status = 'ready'
+        row.receiptId = outcome.receiptId
+        row.installedVersion = row.item.version
+        row.percent = 100
+        row.elevation = null
+      }
+      pendingElevation = null
+      push(`elevation executed for ${elevation.installId}`)
+    } catch (error) {
+      push(`elevation failed: ${error}`)
     }
   }
 </script>
@@ -374,7 +431,7 @@
           {:else if row.status === 'downloading'}
             <button onclick={cancelAll}>取消</button>
           {:else if row.status === 'awaitingElevation'}
-            <button disabled>等待提权</button>
+            <button class="install" onclick={() => openElevation(row)}>提权</button>
           {:else}
             <button class="install" onclick={() => runInstall(row)}>安装</button>
           {/if}
@@ -389,6 +446,40 @@
     <section class="log">
       <pre>{log.join('\n')}</pre>
     </section>
+  {/if}
+
+  {#if pendingElevation && !currentApproval}
+    <div class="modal-backdrop">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="elevation-title">
+        <div class="modal-head">
+          <div>
+            <div class="modal-kicker">ELEVATION REQUIRED</div>
+            <h2 id="elevation-title">{pendingElevation.softwareId ?? 'uninstall'}</h2>
+          </div>
+          <span class="mono dim">{pendingElevation.envelope.actions.length} action(s)</span>
+        </div>
+        <div class="modal-meta mono dim">
+          {pendingElevation.kind} · {pendingElevation.installId}
+        </div>
+        <ul class="risks">
+          {#each pendingElevation.envelope.actions as action}
+            <li>
+              <span class="mono risk-kind">{action.action}</span>
+              <span class="mono action-target">{actionTarget(action)}</span>
+            </li>
+          {/each}
+        </ul>
+        <p class="elevation-note">
+          Demo：宿主在这一步执行封闭信封（模拟），然后通过 Rust API 调用 resume_elevation。
+          插件默认不把 resume 命令开放给 WebView。
+        </p>
+        <div class="modal-actions">
+          <button onclick={cancelAll}>取消安装</button>
+          <button onclick={dismissElevation}>稍后</button>
+          <button class="install" onclick={simulateElevation}>模拟执行提权</button>
+        </div>
+      </div>
+    </div>
   {/if}
 
   {#if currentApproval}
@@ -684,6 +775,17 @@
   .risk-kind {
     color: #fbbf24;
     font-size: 0.72rem;
+  }
+
+  .action-target {
+    word-break: break-all;
+  }
+
+  .elevation-note {
+    margin: 1rem 0 0;
+    color: #a3a3a3;
+    font-size: 0.78rem;
+    line-height: 1.5;
   }
 
   .modal-actions {

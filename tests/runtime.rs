@@ -444,6 +444,33 @@ async fn resolve_approval_rejects_unknown_ids() {
 }
 
 #[tokio::test]
+async fn elevation_install_requests_elevation_approval() {
+    let fixture = fixture(&[PKG_MANIFEST], true);
+
+    let reply = fixture.runtime.install("demo-app").await.expect("install");
+
+    assert!(
+        matches!(reply, InstallReply::AwaitingElevation { .. }),
+        "expected an elevation handoff"
+    );
+    let requests = fixture.gateway.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .risks
+            .iter()
+            .any(|risk| risk.kind == RiskKind::Elevation),
+        "elevation installs must ask for elevation approval"
+    );
+    assert!(
+        requests[0]
+            .risks
+            .iter()
+            .any(|risk| risk.kind == RiskKind::SystemPackageManager)
+    );
+}
+
+#[tokio::test]
 async fn elevation_handoff_is_stored_and_resumable() {
     let fixture = fixture(&[PKG_MANIFEST], true);
 
