@@ -324,16 +324,13 @@
     pendingElevation = null
   }
 
-  async function simulateElevation() {
+  async function executeElevation() {
     const elevation = pendingElevation
     if (!elevation) {
       return
     }
     try {
-      const outcome = await invoke('simulate_elevation', {
-        installId: elevation.installId,
-        executedActions: elevation.envelope.actions.length,
-      })
+      const outcome = await invoke('elevate_install', { installId: elevation.installId })
       const row = elevation.softwareId ? rowFor(elevation.softwareId) : null
       if (row) {
         row.status = 'ready'
@@ -343,9 +340,19 @@
         row.elevation = null
       }
       pendingElevation = null
-      push(`elevation executed for ${elevation.installId}`)
+      push(`elevation helper finished for ${elevation.installId}`)
+      push('check C:\\Program Files\\LarderDemo\\elevated.txt')
     } catch (error) {
       push(`elevation failed: ${error}`)
+    }
+  }
+
+  async function cleanupElevatedDemo() {
+    try {
+      await invoke('cleanup_elevated_demo')
+      push('elevated demo artifacts cleaned')
+    } catch (error) {
+      push(`cleanup failed: ${error}`)
     }
   }
 </script>
@@ -357,6 +364,7 @@
       <button class="ghost" disabled={pending > 0} onclick={simulateRelease}>
         模拟发布新版本
       </button>
+      <button class="ghost" onclick={cleanupElevatedDemo}>清理提权产物</button>
       <span class="counts">{rows.length} ITEMS · {pending} PENDING</span>
     </div>
   </header>
@@ -470,13 +478,15 @@
           {/each}
         </ul>
         <p class="elevation-note">
-          Demo：宿主在这一步执行封闭信封（模拟），然后通过 Rust API 调用 resume_elevation。
-          插件默认不把 resume 命令开放给 WebView。
+          Demo：宿主把完整信封写入临时文件，用同一个 exe 的 --elevate 模式经 UAC 以管理员执行，
+          成功后再通过 Rust API 调用 resume_elevation。插件默认不把 resume 命令开放给 WebView。
+          成功后会在 C:\Program Files\LarderDemo 写入 elevated.txt；右上角的“清理提权产物”会再次
+          通过 UAC 删除它。
         </p>
         <div class="modal-actions">
           <button onclick={cancelAll}>取消安装</button>
           <button onclick={dismissElevation}>稍后</button>
-          <button class="install" onclick={simulateElevation}>模拟执行提权</button>
+          <button class="install" onclick={executeElevation}>执行提权（UAC）</button>
         </div>
       </div>
     </div>

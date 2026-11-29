@@ -7,6 +7,7 @@
 //! Rust.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,11 +15,12 @@ use std::thread;
 
 use async_trait::async_trait;
 use larder_shaul::ShaulFetcher;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri_plugin_larder::larder::{
-    ArchiveZipInstaller, ElevationAction, ElevationPlan, Error as LarderError, InstallCtx,
-    InstallPlan, InstalledArtifact, InstalledFile, Installer, Manifest, RiskKind, RiskLevel,
-    RiskPolicy,
+    ArchiveZipInstaller, ElevationAction, ElevationEnvelope, ElevationPlan, Error as LarderError,
+    InstallCtx, InstallPlan, InstalledArtifact, Installer, Manifest, RiskKind, RiskLevel,
+    RiskPolicy, StdElevationActionExecutor, execute_elevation,
 };
 use tauri_plugin_larder::{LarderBuilder, LarderExt, OutcomeDto};
 use tiny_http::{Header, Response, Server};
@@ -180,11 +182,23 @@ fn build_plan(
     .private_root(root.to_path_buf())
 }
 
-/// A demo installer that declares one elevation action, then writes a marker.
+/// A protected location that the elevated helper writes on Windows.
+#[cfg(windows)]
+fn elevated_target(_install_root: &Path) -> PathBuf {
+    PathBuf::from(r"C:\Program Files\LarderDemo")
+}
+
+#[cfg(not(windows))]
+fn elevated_target(install_root: &Path) -> PathBuf {
+    install_root.join("elevated")
+}
+
+/// A demo installer that declares real elevation actions, then writes a marker.
 ///
 /// It is registered as `macos.pkg` so larder's built-in risk map asks for
-/// SystemPackageManager + Elevation approval before suspending. No real OS
-/// elevation happens; the demo host resumes the envelope.
+/// SystemPackageManager + Elevation approval before suspending. On Windows the
+/// envelope writes under `C:\Program Files`, so the UAC helper is genuinely
+/// required.
 struct ElevatedInstaller;
 
 #[async_trait]
@@ -197,20 +211,23 @@ impl Installer for ElevatedInstaller {
         &self,
         ctx: &InstallCtx<'_>,
     ) -> Result<Option<ElevationPlan>, LarderError> {
-        Ok(Some(ElevationPlan::new(vec![ElevationAction::CreateDir {
-            path: ctx.install_root.join("elevated"),
-        }])))
+        let target = elevated_target(ctx.install_root);
+        Ok(Some(ElevationPlan::new(vec![
+            ElevationAction::CreateDir { path: target.clone() },
+            ElevationAction::WriteFile {
+                path: target.join("elevated.txt"),
+                contents: b"created by the larder demo elevated helper\n".to_vec(),
+            },
+        ])))
     }
 
     async fn install(&self, ctx: &InstallCtx<'_>) -> Result<InstalledArtifact, LarderError> {
-        let elevated = ctx.install_root.join("elevated");
-        std::fs::create_dir_all(&elevated)?;
-        let marker = elevated.join("elevated-marker.txt");
-        std::fs::write(&marker, b"elevated demo")?;
+        // Larder skips installers for artifacts covered by the elevation
+        // envelope; the elevated helper already performed the operations.
         Ok(InstalledArtifact {
             artifact_id: ctx.artifact.id.clone(),
-            files: vec![InstalledFile { path: marker }],
-            directories: vec![elevated],
+            files: Vec::new(),
+            directories: Vec::new(),
         })
     }
 }
@@ -247,20 +264,196 @@ fn simulate_release(
     Ok(())
 }
 
-/// Simulates the host executing the approved envelope, then resumes in Rust.
+#[derive(Debug, Deserialize, Serialize)]
+struct ElevationHelperResult {
+    executed_actions: usize,
+    error: Option<String>,
+}
+
+fn write_helper_result(path: &str, result: ElevationHelperResult) {
+    if let Ok(bytes) = serde_json::to_vec(&result) {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
+fn execute_helper(envelope_path: &str) -> ElevationHelperResult {
+    let bytes = match std::fs::read(envelope_path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return ElevationHelperResult {
+                executed_actions: 0,
+                error: Some(format!("cannot read envelope: {error}")),
+            };
+        }
+    };
+    let envelope: ElevationEnvelope = match serde_json::from_slice(&bytes) {
+        Ok(envelope) => envelope,
+        Err(error) => {
+            return ElevationHelperResult {
+                executed_actions: 0,
+                error: Some(format!("cannot parse envelope: {error}")),
+            };
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            return ElevationHelperResult {
+                executed_actions: 0,
+                error: Some(format!("cannot start helper runtime: {error}")),
+            };
+        }
+    };
+    match runtime.block_on(execute_elevation(
+        &envelope,
+        None,
+        &StdElevationActionExecutor,
+    )) {
+        Ok(result) => ElevationHelperResult {
+            executed_actions: result.executed_actions,
+            error: None,
+        },
+        Err(error) => ElevationHelperResult {
+            executed_actions: 0,
+            error: Some(error.to_string()),
+        },
+    }
+}
+
+fn cleanup_helper() -> ElevationHelperResult {
+    #[cfg(windows)]
+    {
+        match std::fs::remove_dir_all(r"C:\Program Files\LarderDemo") {
+            Ok(()) => ElevationHelperResult {
+                executed_actions: 0,
+                error: None,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => ElevationHelperResult {
+                executed_actions: 0,
+                error: None,
+            },
+            Err(error) => ElevationHelperResult {
+                executed_actions: 0,
+                error: Some(error.to_string()),
+            },
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        ElevationHelperResult {
+            executed_actions: 0,
+            error: None,
+        }
+    }
+}
+
+/// Runs the elevated helper process when launched with `--elevate`.
+///
+/// Returns `true` when this process was a helper and the caller should exit.
+pub fn run_elevation_helper() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--elevate") => {
+            let envelope_path = args.get(2).expect("envelope path");
+            let result_path = args.get(3).expect("result path");
+            write_helper_result(result_path, execute_helper(envelope_path));
+            true
+        }
+        Some("--cleanup-elevated") => {
+            let result_path = args.get(2).expect("result path");
+            write_helper_result(result_path, cleanup_helper());
+            true
+        }
+        _ => false,
+    }
+}
+
+fn run_elevated_helper(args: Vec<OsString>) -> Result<ElevationHelperResult, String> {
+    let result_path = std::env::temp_dir().join("larder-elevation-helper-result.json");
+    let _ = std::fs::remove_file(&result_path);
+    let result_arg = result_path.to_string_lossy().replace('\\', "/");
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = runas::Command::new(exe);
+    for arg in &args {
+        command.arg(arg.as_os_str());
+    }
+    command.arg(&result_arg).show(false).gui(true);
+    let _ = command
+        .status()
+        .map_err(|error| format!("elevation helper failed to start: {error}"))?;
+
+    let bytes = std::fs::read(&result_path)
+        .map_err(|error| format!("elevation helper produced no result: {error}"))?;
+    let result = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_file(&result_path);
+    Ok(result)
+}
+
+/// Executes the pending envelope through a UAC-elevated helper, then resumes.
 ///
 /// The plugin's `resume_elevation` command is intentionally not granted to the
-/// WebView; the demo host calls the Rust API instead.
+/// WebView; this demo host command calls the Rust API after the helper exits.
 #[tauri::command]
-async fn simulate_elevation(
+async fn elevate_install(
     app: tauri::AppHandle,
     install_id: String,
-    executed_actions: usize,
 ) -> Result<OutcomeDto, String> {
+    let envelope = app
+        .larder()
+        .pending_elevation(&install_id)
+        .ok_or_else(|| format!("no pending elevation for `{install_id}`"))?;
+    let envelope_path = std::env::temp_dir().join(format!("larder-envelope-{install_id}.json"));
+    let envelope_arg = envelope_path.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &envelope_path,
+        serde_json::to_vec(&envelope).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+
+    let helper = tokio::task::spawn_blocking(move || {
+        run_elevated_helper(vec![
+            OsString::from("--elevate"),
+            OsString::from(envelope_arg),
+        ])
+    })
+    .await;
+    let _ = std::fs::remove_file(&envelope_path);
+    let result = helper.map_err(|error| error.to_string())??;
+
+    if let Some(error) = result.error {
+        return Err(error);
+    }
     app.larder()
-        .resume_elevation(&install_id, executed_actions)
+        .resume_elevation(&install_id, result.executed_actions)
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Removes the demo's elevated artifacts through a UAC helper.
+#[tauri::command]
+async fn cleanup_elevated_demo() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if !Path::new(r"C:\Program Files\LarderDemo").exists() {
+            return Ok(());
+        }
+        let result = tokio::task::spawn_blocking(|| {
+            run_elevated_helper(vec![OsString::from("--cleanup-elevated")])
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        if let Some(error) = result.error {
+            return Err(error);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
 }
 
 pub fn run() {
@@ -287,7 +480,8 @@ pub fn run() {
         .manage(DemoState { server, root })
         .invoke_handler(tauri::generate_handler![
             simulate_release,
-            simulate_elevation
+            elevate_install,
+            cleanup_elevated_demo
         ])
         .plugin(builder.build())
         .run(tauri::generate_context!())

@@ -509,6 +509,35 @@ async fn elevation_handoff_is_stored_and_resumable() {
 }
 
 #[tokio::test]
+async fn pending_elevation_returns_the_approval_envelope_to_the_host() {
+    let fixture = fixture(&[PKG_MANIFEST], true);
+    let reply = fixture.runtime.install("demo-app").await.expect("install");
+    let InstallReply::AwaitingElevation {
+        install_id,
+        envelope,
+        ..
+    } = reply
+    else {
+        panic!("expected an elevation handoff");
+    };
+
+    let pending = fixture
+        .runtime
+        .pending_elevation(&install_id)
+        .expect("pending envelope");
+
+    assert_eq!(pending.plan_digest, envelope.plan_digest);
+    assert_eq!(pending.plan.actions.len(), envelope.actions.len());
+    assert!(fixture.runtime.pending_elevation("missing").is_none());
+
+    fixture.runtime.cancel().expect("cancel");
+    assert!(
+        fixture.runtime.pending_elevation(&install_id).is_none(),
+        "cancel must drop the handoff"
+    );
+}
+
+#[tokio::test]
 async fn resumed_elevation_completes_the_install() {
     let fixture = fixture(&[PKG_MANIFEST], true);
 

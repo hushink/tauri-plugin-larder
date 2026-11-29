@@ -134,9 +134,11 @@ app.larder().upsert_catalog(new_plan);
 
 1. `install` / `uninstall` 返回 `state: "awaitingElevation"`，携带已批准的信封（actions、digest、
    过期时间、可选 MAC），并发出 `larder://elevation-required`。
-2. 宿主在提权进程中执行信封（辅助进程调用 `larder::execute_elevation`），然后在 Rust 侧调用
+2. Rust 宿主可以用 `Larder::pending_elevation(install_id)` 读取完整信封；WebView DTO 永远不包含
+   `WriteFile` 的内容。
+3. 宿主在提权进程中执行信封（辅助进程调用 `larder::execute_elevation`），然后在 Rust 侧调用
    `Larder::resume_elevation`；如果 capability 已授权，也可以调用对应命令，并传入已执行的动作数。
-3. 插件校验动作数，继续清理/receipt 处理，返回最终结果。
+4. 插件校验动作数，继续清理/receipt 处理，返回最终结果。
 
 WebView 永远不执行特权动作，只负责展示。
 
@@ -176,9 +178,11 @@ pnpm tauri dev
 WebView 弹窗呈现。整个 demo 不需要外部网络。
 
 `elevated-demo` 条目使用 `macos.pkg` 的 installer spec 注册，这样 larder 内置的风险映射会先请求
-`elevation` 审批，再挂起任务。demo 安装器只写一个 marker；“模拟执行提权”会调用 demo 的 Rust 宿主
-命令，通过 `Larder::resume_elevation` 继续。这里不执行真实的系统提权，插件的 resume 命令也仍然不在
-默认权限集中。
+`elevation` 审批，再挂起任务。批准后，demo 的 `elevate_install` 宿主命令把完整信封写入临时文件，
+并用 `runas` 以 `--elevate` 重新启动同一个 exe（Windows UAC）。提权 helper 用
+`larder::execute_elevation` + `StdElevationActionExecutor` 执行信封并写入结果文件；主进程再调用
+`Larder::resume_elevation`。信封会在 `C:\Program Files\LarderDemo\elevated.txt` 写入文件；
+“清理提权产物”按钮通过同一个 UAC helper 删除它。插件的 resume 命令仍然不在默认权限集中。
 
 ## 许可证
 

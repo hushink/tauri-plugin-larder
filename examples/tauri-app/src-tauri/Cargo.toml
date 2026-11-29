@@ -19,11 +19,15 @@ tauri-build = { version = "2.8.0", default-features = false, features = [] }
 async-trait = "0.1"
 directories = "6"
 larder-shaul = "0.1"
+runas = "1.2"
 semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.11"
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-larder = { path = "../../../" }
 tiny_http = "0.12"
+tokio = { version = "1", features = ["rt"] }
 zip = "9"
 
 # The example is an independent app, not a member of a parent workspace.

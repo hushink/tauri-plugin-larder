@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use larder::{
-    CancellationToken, ElevationResult, ElevationUninstallOutcome, InstallOutcome, InstallPlan,
-    ReceiptStore, Session, UpgradeStrategy,
+    CancellationToken, ElevationEnvelope, ElevationResult, ElevationUninstallOutcome,
+    InstallOutcome, InstallPlan, ReceiptStore, Session, UpgradeStrategy,
 };
 use tokio::sync::oneshot;
 
@@ -228,6 +228,18 @@ impl LarderRuntime {
         sender
             .send(approve)
             .map_err(|_| Error::UnknownApproval(request_id))
+    }
+
+    /// The full envelope for a suspended install, for the Rust host only.
+    ///
+    /// The WebView receives a redacted DTO; hosts use this to pass the envelope
+    /// to an elevated helper and then call [`Self::resume_elevation`].
+    pub fn pending_elevation(&self, install_id: &str) -> Option<ElevationEnvelope> {
+        self.handoffs
+            .lock()
+            .expect("handoff lock")
+            .get(install_id)
+            .map(|handoff| handoff.envelope().clone())
     }
 
     /// Continues a suspended install after its envelope was executed.

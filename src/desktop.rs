@@ -85,6 +85,11 @@ impl<R: Runtime> Larder<R> {
         self.runtime.resolve_approval(request_id, approve)
     }
 
+    /// The full envelope for a suspended install, for the Rust host only.
+    pub fn pending_elevation(&self, install_id: &str) -> Option<larder::ElevationEnvelope> {
+        self.runtime.pending_elevation(install_id)
+    }
+
     /// Continues a suspended install after its envelope was executed.
     pub async fn resume_elevation(
         &self,

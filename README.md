@@ -140,10 +140,12 @@ Rust-only API; the WebView still cannot register plans. `upgrade` uses the regis
 
 1. `install` / `uninstall` returns `state: "awaitingElevation"` with the approved envelope
    (actions, digest, expiry, optional MAC), and emits `larder://elevation-required`.
-2. The host executes the envelope inside an elevated process (`larder::execute_elevation` in the
+2. The Rust host can read the full envelope with `Larder::pending_elevation(install_id)`. The
+   WebView DTO never carries `WriteFile` contents.
+3. The host executes the envelope inside an elevated process (`larder::execute_elevation` in the
    helper), then calls `Larder::resume_elevation` in Rust — or the command, if the capability grants
    it — with the executed action count.
-3. The plugin validates the count, continues cleanup/receipt handling, and returns the final
+4. The plugin validates the count, continues cleanup/receipt handling, and returns the final
    outcome.
 
 The WebView never executes privileged actions; it only displays them.
@@ -185,9 +187,13 @@ The header's “模拟发布新版本” button bumps the catalog; installed row
 Risk approvals open in a styled WebView modal. No external network access is required.
 
 The `elevated-demo` component is registered under the `macos.pkg` installer spec so larder's
-built-in risk map asks for `elevation` approval before suspending. The demo installer only writes a
-marker; “模拟执行提权” asks the demo's Rust host command to call `Larder::resume_elevation`. No real
-OS elevation happens, and the plugin's resume commands stay out of the default permission set.
+built-in risk map asks for `elevation` approval before suspending. After approval, the demo's
+`elevate_install` host command writes the full envelope to a temp file and relaunches the same
+executable with `--elevate` through `runas` (Windows UAC). The elevated helper executes the
+envelope with `larder::execute_elevation` and `StdElevationActionExecutor`, writes a result file,
+and the main process calls `Larder::resume_elevation`. The envelope writes
+`C:\Program Files\LarderDemo\elevated.txt`; the “清理提权产物” button removes it through the same
+UAC helper. The plugin's resume commands stay out of the default permission set.
 
 ## License
 
