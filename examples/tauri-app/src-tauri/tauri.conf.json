@@ -1,7 +1,7 @@
 {
-  "productName": "tauri-app",
+  "productName": "Larder Demo",
   "version": "0.1.0",
-  "identifier": "com.tauri.dev",
+  "identifier": "com.larder.demo",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build",
@@ -16,10 +16,12 @@
     "windows": [
       {
         "fullscreen": false,
-        "height": 600,
+        "height": 800,
         "resizable": true,
-        "title": "tauri-app",
-        "width": 800
+        "title": "组件与模型",
+        "width": 1200,
+        "minWidth": 900,
+        "minHeight": 600
       }
     ]
   },

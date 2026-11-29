@@ -1,8 +1,17 @@
-const COMMANDS: &[&str] = &["ping"];
+const COMMANDS: &[&str] = &[
+    "list_catalog",
+    "list_installed",
+    "install",
+    "upgrade",
+    "uninstall",
+    "respond_approval",
+    "resume_elevation",
+    "resume_uninstall_elevation",
+    "recovery_status",
+    "recover",
+    "cancel",
+];
 
 fn main() {
-  tauri_plugin::Builder::new(COMMANDS)
-    .android_path("android")
-    .ios_path("ios")
-    .build();
+    tauri_plugin::Builder::new(COMMANDS).build();
 }

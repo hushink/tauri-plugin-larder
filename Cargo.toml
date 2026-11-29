@@ -1,17 +1,37 @@
 [package]
 name = "tauri-plugin-larder"
 version = "0.1.0"
-authors = [ "You" ]
-description = ""
+authors = ["weilanzhuan@gmail.com"]
+description = "Tauri 2 plugin exposing the larder installer engine to desktop apps"
+license = "Apache-2.0"
+repository = "https://github.com/hushink/larder"
+readme = "README.md"
+keywords = ["tauri", "plugin", "installer", "larder"]
 edition = "2024"
 rust-version = "1.92"
 exclude = ["/examples", "/dist-js", "/guest-js", "/node_modules"]
 links = "tauri-plugin-larder"
 
+[package.metadata.platforms.support]
+windows = { level = "full" }
+linux = { level = "full" }
+macos = { level = "full" }
+android = { level = "none" }
+ios = { level = "none" }
+
 [dependencies]
+larder = "0.1"
 tauri = { version = "2.13.0" }
-serde = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+async-trait = "0.1"
 thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
 
 [build-dependencies]
 tauri-plugin = { version = "2.8.0", features = ["build"] }
+
+[dev-dependencies]
+larder-testkit = "0.1"
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }

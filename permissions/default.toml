@@ -1,3 +1,13 @@
 [default]
-description = "Default permissions for the plugin"
-permissions = ["allow-ping"]
+description = "Default permissions for the larder installer plugin"
+permissions = [
+  "allow-list-catalog",
+  "allow-list-installed",
+  "allow-install",
+  "allow-upgrade",
+  "allow-uninstall",
+  "allow-respond-approval",
+  "allow-recovery-status",
+  "allow-recover",
+  "allow-cancel",
+]

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-resume-elevation"
+description = "Enables the resume_elevation command without any pre-configured scope."
+commands.allow = ["resume_elevation"]
+
+[[permission]]
+identifier = "deny-resume-elevation"
+description = "Denies the resume_elevation command without any pre-configured scope."
+commands.deny = ["resume_elevation"]

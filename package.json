@@ -1,8 +1,8 @@
 {
-  "name": "tauri-plugin-larder-api",
+  "name": "tauri-plugin-larder",
   "version": "0.1.0",
-  "author": "You",
-  "description": "",
+  "author": "hushink",
+  "description": "Tauri 2 plugin exposing the larder installer engine to desktop apps",
   "type": "module",
   "types": "./dist-js/index.d.ts",
   "main": "./dist-js/index.cjs",
@@ -14,7 +14,8 @@
   },
   "files": [
     "dist-js",
-    "README.md"
+    "README.md",
+    "README.zh-CN.md"
   ],
   "scripts": {
     "build": "rollup -c",
@@ -22,12 +23,12 @@
     "pretest": "pnpm build"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.0.0"
+    "@tauri-apps/api": "^2.13.0"
   },
   "devDependencies": {
     "@rollup/plugin-typescript": "^12.0.0",
     "rollup": "^4.9.6",
-    "typescript": "^7.0.2",
+    "typescript": "^5.9.3",
     "tslib": "^2.6.2"
   },
   "packageManager": "pnpm@12.24.0+sha512.5f90f50a48aa40f01dc43bd3acb528922fd899d3b909015fdb23af73bb31c578f29ceb29be9a4d6f0146adb34206aac332796043cc5024b815ef76288cbac767"

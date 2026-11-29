@@ -295,22 +295,142 @@
       "type": "string",
       "oneOf": [
         {
-          "description": "Enables the ping command without any pre-configured scope.",
+          "description": "Enables the cancel command without any pre-configured scope.",
           "type": "string",
-          "const": "allow-ping",
-          "markdownDescription": "Enables the ping command without any pre-configured scope."
+          "const": "allow-cancel",
+          "markdownDescription": "Enables the cancel command without any pre-configured scope."
         },
         {
-          "description": "Denies the ping command without any pre-configured scope.",
+          "description": "Denies the cancel command without any pre-configured scope.",
           "type": "string",
-          "const": "deny-ping",
-          "markdownDescription": "Denies the ping command without any pre-configured scope."
+          "const": "deny-cancel",
+          "markdownDescription": "Denies the cancel command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`",
+          "description": "Enables the install command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-install",
+          "markdownDescription": "Enables the install command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the install command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-install",
+          "markdownDescription": "Denies the install command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_catalog command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-catalog",
+          "markdownDescription": "Enables the list_catalog command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_catalog command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-catalog",
+          "markdownDescription": "Denies the list_catalog command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_installed command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-installed",
+          "markdownDescription": "Enables the list_installed command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_installed command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-installed",
+          "markdownDescription": "Denies the list_installed command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the recover command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-recover",
+          "markdownDescription": "Enables the recover command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the recover command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-recover",
+          "markdownDescription": "Denies the recover command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the recovery_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-recovery-status",
+          "markdownDescription": "Enables the recovery_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the recovery_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-recovery-status",
+          "markdownDescription": "Denies the recovery_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the respond_approval command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-respond-approval",
+          "markdownDescription": "Enables the respond_approval command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the respond_approval command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-respond-approval",
+          "markdownDescription": "Denies the respond_approval command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the resume_elevation command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resume-elevation",
+          "markdownDescription": "Enables the resume_elevation command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resume_elevation command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resume-elevation",
+          "markdownDescription": "Denies the resume_elevation command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the resume_uninstall_elevation command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resume-uninstall-elevation",
+          "markdownDescription": "Enables the resume_uninstall_elevation command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resume_uninstall_elevation command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resume-uninstall-elevation",
+          "markdownDescription": "Denies the resume_uninstall_elevation command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the uninstall command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-uninstall",
+          "markdownDescription": "Enables the uninstall command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the uninstall command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-uninstall",
+          "markdownDescription": "Denies the uninstall command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the upgrade command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-upgrade",
+          "markdownDescription": "Enables the upgrade command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the upgrade command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-upgrade",
+          "markdownDescription": "Denies the upgrade command without any pre-configured scope."
+        },
+        {
+          "description": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`"
+          "markdownDescription": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`"
         }
       ]
     }
