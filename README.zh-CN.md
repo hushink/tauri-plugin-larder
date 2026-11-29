@@ -116,6 +116,20 @@ if (reply.state === 'done') {
 | `larder://approval-request` | approval id、install id、summary、risks |
 | `larder://elevation-required` | `kind`（`install`/`uninstall`）、install id、信封摘要 |
 
+## 宿主更新 catalog
+
+宿主拉取远程 catalog 后可以发布新版本：
+
+```rust
+use tauri_plugin_larder::LarderExt;
+
+app.larder().upsert_catalog(new_plan);
+```
+
+`upsert_catalog` 会替换同一 software id 的 plan（或追加新软件）。这是 Rust-only API，WebView 仍然
+不能注册 plan。`upgrade` 使用已注册的 plan 与 `larder:allow-upgrade` 权限（包含在
+`larder:default` 中）。
+
 ## 提权流程
 
 1. `install` / `uninstall` 返回 `state: "awaitingElevation"`，携带已批准的信封（actions、digest、
@@ -154,8 +168,12 @@ pnpm install
 pnpm tauri dev
 ```
 
-示例注册了 7 个离线组件，安装到持久化的 per-user 目录，因此 `list_installed` 在重启后仍能恢复状态。
-示例使用假 fetcher/installer，不需要联网。
+示例注册了 7 个组件，并由本地 HTTP 服务器提供带版本的 ZIP 构件。下载走 `larder-shaul`，安装使用
+内置的 `ArchiveZipInstaller`。构件与安装根都位于持久化的 per-user 目录，因此 `list_installed`
+在重启后仍能恢复状态。
+
+顶部的“模拟发布新版本”按钮会把 catalog 版本加一，已安装的行随后显示“升级”入口；风险审批以样式化的
+WebView 弹窗呈现。整个 demo 不需要外部网络。
 
 ## 许可证
 

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use larder::{ApprovalRequest, Event, EventSink};
+use larder::{ApprovalRequest, Event, EventSink, InstallPlan};
 use tauri::{AppHandle, Emitter, Runtime};
 
 use crate::gateway::ApprovalGateway;
@@ -26,6 +26,13 @@ impl<R: Runtime> Larder<R> {
     /// Software this plugin is allowed to install.
     pub fn catalog(&self) -> Vec<CatalogItemDto> {
         self.runtime.catalog()
+    }
+
+    /// Adds or replaces a registered plan from host code.
+    ///
+    /// Use this to publish a new version after fetching a remote catalog.
+    pub fn upsert_catalog(&self, plan: InstallPlan) {
+        self.runtime.upsert_catalog(plan);
     }
 
     /// Active installs recorded by the receipt store.

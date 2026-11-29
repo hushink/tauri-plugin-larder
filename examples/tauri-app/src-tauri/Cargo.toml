@@ -16,11 +16,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.8.0", default-features = false, features = [] }
 
 [dependencies]
-async-trait = "0.1"
 directories = "6"
-tauri = { version = "2.13.0" }
+larder-shaul = "0.1"
+semver = "1"
+sha2 = "0.11"
+tauri = { version = "2.13.0", features = [] }
 tauri-plugin-larder = { path = "../../../" }
-tokio = { version = "1", features = ["time"] }
+tiny_http = "0.12"
+zip = "9"
 
 # The example is an independent app, not a member of a parent workspace.
 [workspace]

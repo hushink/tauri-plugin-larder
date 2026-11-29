@@ -122,6 +122,20 @@ empty array when no receipt store is configured.
 | `larder://approval-request` | approval id, install id, summary, risks |
 | `larder://elevation-required` | `kind` (`install`/`uninstall`), install id, envelope summary |
 
+## Host catalog updates
+
+Hosts can publish a new version after fetching a remote catalog:
+
+```rust
+use tauri_plugin_larder::LarderExt;
+
+app.larder().upsert_catalog(new_plan);
+```
+
+`upsert_catalog` replaces the plan with the same software id (or appends a new one). It is a
+Rust-only API; the WebView still cannot register plans. `upgrade` uses the registered plan and the
+`larder:allow-upgrade` permission (included in `larder:default`).
+
 ## Elevation flow
 
 1. `install` / `uninstall` returns `state: "awaitingElevation"` with the approved envelope
@@ -163,9 +177,12 @@ pnpm install
 pnpm tauri dev
 ```
 
-The demo registers seven offline components and writes installs to a persistent per-user directory,
-so `list_installed` survives restarts. It uses a fake fetcher and installer; no network access is
-required.
+The demo registers seven components and serves versioned ZIP artifacts from a local HTTP server.
+Downloads go through `larder-shaul`, and installs use the built-in `ArchiveZipInstaller`. Artifacts
+and install roots live in persistent per-user directories, so `list_installed` survives restarts.
+
+The header's “模拟发布新版本” button bumps the catalog; installed rows then show an “升级” action.
+Risk approvals open in a styled WebView modal. No external network access is required.
 
 ## License
 

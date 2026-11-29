@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use larder::{
     ApprovalBroker, ApprovalDecision, ApprovalRequest, CancellationToken, ElevationAction,
-    ElevationPlan, Error as LarderError, InstallCtx, InstalledArtifact, Installer,
+    ElevationPlan, Error as LarderError, InstallCtx, InstallPlan, InstalledArtifact, Installer,
     JOURNAL_SCHEMA_VERSION, Journal, JsonReceiptStore, Manifest, Receipt, ReceiptStore, RiskKind,
     RiskLevel, RiskPolicy, Scope, Session,
 };
@@ -61,6 +61,22 @@ id = "app"
 source = { url = "https://example.com/app.pkg" }
 verify = { sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" }
 installer = { kind = "macos.pkg" }
+"#;
+
+const OTHER_MANIFEST: &str = r#"
+schema_version = 1
+
+[[software]]
+id = "other-app"
+name = "Other App"
+version = "2.0.0"
+default_scope = "private"
+
+[[software.artifacts]]
+id = "app"
+source = { url = "https://example.com/other.zip" }
+verify = { sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" }
+installer = { kind = "archive.zip" }
 "#;
 
 struct FixedGateway {
@@ -905,4 +921,91 @@ async fn install_after_cancel_uses_a_fresh_session() {
     };
     assert_eq!(outcome.installed, vec!["app".to_owned()]);
     assert!(outcome.receipt_id.is_some());
+}
+
+fn upgraded_plan(fixture: &Fixture, version: &str) -> InstallPlan {
+    let manifest =
+        ARCHIVE_MANIFEST.replace("version = \"1.0.0\"", &format!("version = \"{version}\""));
+    Manifest::from_toml(&manifest)
+        .expect("manifest")
+        .plan("demo-app")
+        .expect("software")
+        .private_root(fixture.root.clone())
+}
+
+#[tokio::test]
+async fn upsert_catalog_replaces_the_plan_for_the_same_software() {
+    let fixture = fixture(&[ARCHIVE_MANIFEST], true);
+
+    fixture
+        .runtime
+        .upsert_catalog(upgraded_plan(&fixture, "1.1.0"));
+
+    let catalog = fixture.runtime.catalog();
+    assert_eq!(catalog.len(), 1);
+    assert_eq!(catalog[0].software_id, "demo-app");
+    assert_eq!(catalog[0].version, "1.1.0");
+}
+
+#[tokio::test]
+async fn upsert_catalog_adds_unknown_software() {
+    let fixture = fixture(&[ARCHIVE_MANIFEST], true);
+    let other = Manifest::from_toml(OTHER_MANIFEST)
+        .expect("manifest")
+        .plan("other-app")
+        .expect("software")
+        .private_root(fixture.root.clone());
+
+    fixture.runtime.upsert_catalog(other);
+
+    let catalog = fixture.runtime.catalog();
+    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog[0].software_id, "demo-app");
+    assert_eq!(catalog[1].software_id, "other-app");
+}
+
+#[tokio::test]
+async fn upgrade_after_upsert_reports_the_previous_version() {
+    let fixture = fixture(&[ARCHIVE_MANIFEST], true);
+    let old = fixture
+        .session
+        .install(
+            Manifest::from_toml(ARCHIVE_MANIFEST)
+                .expect("manifest")
+                .plan("demo-app")
+                .expect("software")
+                .private_root(fixture._root.path()),
+        )
+        .await
+        .expect("seed install");
+    let old_receipt = old.receipt_id.expect("old receipt");
+
+    fixture
+        .runtime
+        .upsert_catalog(upgraded_plan(&fixture, "1.1.0"));
+    let reply = fixture.runtime.upgrade("demo-app").await.expect("upgrade");
+
+    assert_eq!(reply.outcome.installed, vec!["app".to_owned()]);
+    let previous = reply.previous.expect("previous version");
+    assert_eq!(previous.receipt_id, old_receipt);
+    assert_eq!(previous.version, "1.0.0");
+    assert!(previous.removed);
+}
+
+#[tokio::test]
+async fn install_after_upsert_installs_the_new_version() {
+    let fixture = fixture(&[ARCHIVE_MANIFEST], true);
+    fixture
+        .runtime
+        .upsert_catalog(upgraded_plan(&fixture, "1.1.0"));
+
+    let reply = fixture.runtime.install("demo-app").await.expect("install");
+
+    let InstallReply::Done { outcome } = reply else {
+        panic!("expected a completed install");
+    };
+    assert!(
+        outcome.paths.install_root.ends_with("demo-app/1.1.0")
+            || outcome.paths.install_root.ends_with("demo-app\\1.1.0")
+    );
 }

@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte'
+  import { invoke } from '@tauri-apps/api/core'
   import {
     cancel,
     install,
@@ -12,6 +13,7 @@
     recover,
     recoveryStatus,
     uninstall,
+    upgrade,
   } from 'tauri-plugin-larder'
 
   /** Display metadata owned by the host UI; the plugin never sends this. */
@@ -31,6 +33,7 @@
   let log = $state([])
 
   let pending = $derived(rows.filter((row) => row.status === 'downloading').length)
+  let currentApproval = $derived(approvals[0] ?? null)
 
   function push(line) {
     log = [`[${new Date().toLocaleTimeString()}] ${line}`, ...log].slice(0, 100)
@@ -142,6 +145,35 @@
     }
   }
 
+  async function runUpgrade(row) {
+    row.status = 'downloading'
+    row.percent = 0
+    try {
+      const reply = await upgrade(row.key)
+      row.status = 'ready'
+      row.receiptId = reply.outcome.receiptId ?? row.receiptId
+      row.installedVersion = row.item.version
+      row.percent = 100
+      const previous = reply.previous
+      push(
+        previous
+          ? `upgraded ${row.item.name} ${previous.version} → ${row.item.version}` +
+              (previous.removed ? '' : ' (old version kept)')
+          : `upgraded ${row.item.name}`,
+      )
+    } catch (error) {
+      if (String(error).toLowerCase().includes('cancelled')) {
+        row.status = 'ready'
+        row.percent = 100
+        push('upgrade cancelled')
+      } else {
+        row.status = 'ready'
+        row.percent = 100
+        push(`upgrade failed: ${error}`)
+      }
+    }
+  }
+
   async function runUninstall(row) {
     if (!row.receiptId) {
       return
@@ -242,12 +274,34 @@
       push(`cancel failed: ${error}`)
     }
   }
+
+  async function simulateRelease() {
+    try {
+      await invoke('simulate_release')
+      const catalog = await listCatalog()
+      const byId = new Map(catalog.map((item) => [item.softwareId, item]))
+      for (const row of rows) {
+        const item = byId.get(row.key)
+        if (item) {
+          row.item = item
+        }
+      }
+      push('simulated a new release; installed rows can now upgrade')
+    } catch (error) {
+      push(`simulate failed: ${error}`)
+    }
+  }
 </script>
 
 <main class="shell">
   <header class="bar">
     <h1><span class="slash">//</span> 组件与模型 <span class="en">COMPONENTS</span></h1>
-    <span class="counts">{rows.length} ITEMS · {pending} PENDING</span>
+    <div class="bar-actions">
+      <button class="ghost" disabled={pending > 0} onclick={simulateRelease}>
+        模拟发布新版本
+      </button>
+      <span class="counts">{rows.length} ITEMS · {pending} PENDING</span>
+    </div>
   </header>
 
   {#if recoveries.length > 0}
@@ -298,7 +352,11 @@
               <span>{row.item.artifacts.length} artifact(s)</span>
             </div>
           {:else if row.status === 'ready'}
-            <span class="state ok">● 已就绪 · 校验通过</span>
+            {#if row.installedVersion && row.installedVersion !== row.item.version}
+              <span class="state warn">● 可升级至 {row.item.version}</span>
+            {:else}
+              <span class="state ok">● 已就绪 · 校验通过</span>
+            {/if}
           {:else if row.status === 'awaitingElevation'}
             <span class="state warn">● 等待提权</span>
           {:else if row.status === 'error'}
@@ -309,7 +367,9 @@
         </div>
 
         <div class="act">
-          {#if row.status === 'ready'}
+          {#if row.status === 'ready' && row.installedVersion && row.installedVersion !== row.item.version}
+            <button class="install" onclick={() => runUpgrade(row)}>升级</button>
+          {:else if row.status === 'ready'}
             <button onclick={() => runUninstall(row)}>卸载</button>
           {:else if row.status === 'downloading'}
             <button onclick={cancelAll}>取消</button>
@@ -325,32 +385,43 @@
 
   <button class="add" disabled>+ add component / 添加自定义组件或模型文件</button>
 
-  {#if approvals.length > 0}
-    <section class="approvals">
-      {#each approvals as request (request.id)}
-        <div class="approval">
-          <div class="approval-head">
-            <strong>{request.summary}</strong>
-            <span class="mono dim">#{request.id}</span>
-          </div>
-          <ul>
-            {#each request.risks as risk}
-              <li><span class="mono">{risk.kind}</span> — {risk.detail}</li>
-            {/each}
-          </ul>
-          <div class="approval-actions">
-            <button class="install" onclick={() => answer(request, true)}>批准</button>
-            <button onclick={() => answer(request, false)}>拒绝</button>
-          </div>
-        </div>
-      {/each}
-    </section>
-  {/if}
-
   {#if log.length > 0}
     <section class="log">
       <pre>{log.join('\n')}</pre>
     </section>
+  {/if}
+
+  {#if currentApproval}
+    <div class="modal-backdrop">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="approval-title">
+        <div class="modal-head">
+          <div>
+            <div class="modal-kicker">APPROVAL REQUIRED</div>
+            <h2 id="approval-title">{currentApproval.summary}</h2>
+          </div>
+          <span class="mono dim">{approvals.length} pending</span>
+        </div>
+        <div class="modal-meta mono dim">
+          request #{currentApproval.id}
+          {#if currentApproval.installId} · {currentApproval.installId}{/if}
+          · {currentApproval.softwareId}
+        </div>
+        <ul class="risks">
+          {#each currentApproval.risks as risk}
+            <li>
+              <span class="mono risk-kind">{risk.kind}</span>
+              <span>{risk.detail}</span>
+            </li>
+          {:else}
+            <li class="dim">No risk details were provided.</li>
+          {/each}
+        </ul>
+        <div class="modal-actions">
+          <button onclick={() => answer(currentApproval, false)}>拒绝</button>
+          <button class="install" onclick={() => answer(currentApproval, true)}>批准</button>
+        </div>
+      </div>
+    </div>
   {/if}
 </main>
 
@@ -364,9 +435,23 @@
   .bar {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
     padding-bottom: 1rem;
     border-bottom: 1px solid #1c1c1c;
+  }
+
+  .bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .ghost {
+    color: #a3a3a3;
+    border-color: #2a2a2a;
+    font-size: 0.72rem;
+    padding: 0.35rem 0.7rem;
+    letter-spacing: 0.04em;
   }
 
   h1 {
@@ -523,36 +608,89 @@
     gap: 0.5rem;
   }
 
-  .approvals {
-    margin-top: 2rem;
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+    background: rgba(0, 0, 0, 0.72);
+  }
+
+  .modal {
+    width: min(560px, 100%);
+    max-height: 80vh;
+    overflow: auto;
+    border: 1px solid #3f2f0a;
+    background: #14100a;
+    border-radius: 4px;
+    padding: 1.4rem 1.6rem;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  }
+
+  .modal-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
     gap: 1rem;
   }
 
-  .approval {
-    border: 1px solid #3f2f0a;
-    background: #14100a;
-    border-radius: 3px;
-    padding: 1rem 1.25rem;
+  .modal-kicker {
+    color: #fbbf24;
+    font-family: 'JetBrains Mono', 'Cascadia Code', ui-monospace, monospace;
+    font-size: 0.66rem;
+    letter-spacing: 0.14em;
+    margin-bottom: 0.35rem;
   }
 
-  .approval-head {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 0.5rem;
+  .modal h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 500;
+    color: #f5f5f5;
   }
 
-  .approval ul {
-    margin: 0 0 0.75rem 1.1rem;
+  .modal-meta {
+    margin-top: 0.45rem;
+    font-size: 0.72rem;
+  }
+
+  .risks {
+    list-style: none;
+    margin: 1.1rem 0 0;
     padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .risks li {
+    display: grid;
+    grid-template-columns: 8rem 1fr;
+    gap: 0.75rem;
+    padding: 0.55rem 0.7rem;
+    background: #0f0d08;
+    border-left: 2px solid #3f2f0a;
     color: #a3a3a3;
     font-size: 0.82rem;
   }
 
-  .approval-actions {
+  .risks li.dim {
+    display: block;
+  }
+
+  .risk-kind {
+    color: #fbbf24;
+    font-size: 0.72rem;
+  }
+
+  .modal-actions {
     display: flex;
+    justify-content: flex-end;
     gap: 0.6rem;
+    margin-top: 1.2rem;
   }
 
   .log {

@@ -36,7 +36,7 @@ struct RuntimeSession {
 /// elevation flow can be tested without a WebView.
 pub struct LarderRuntime {
     state: RwLock<RuntimeSession>,
-    catalog: Vec<InstallPlan>,
+    catalog: RwLock<Vec<InstallPlan>>,
     strategies: HashMap<String, UpgradeStrategy>,
     approvals: ApprovalSenders,
     handoffs: Mutex<HashMap<String, larder::ElevationHandoff>>,
@@ -63,7 +63,7 @@ impl LarderRuntime {
                 cancel,
                 factory: None,
             }),
-            catalog: catalog.into_iter().collect(),
+            catalog: RwLock::new(catalog.into_iter().collect()),
             strategies,
             approvals,
             handoffs: Mutex::new(HashMap::new()),
@@ -89,7 +89,7 @@ impl LarderRuntime {
                 cancel,
                 factory: Some(factory),
             }),
-            catalog: catalog.into_iter().collect(),
+            catalog: RwLock::new(catalog.into_iter().collect()),
             strategies,
             approvals,
             handoffs: Mutex::new(HashMap::new()),
@@ -114,13 +114,37 @@ impl LarderRuntime {
 
     /// Software the plugin is allowed to install, in registration order.
     pub fn catalog(&self) -> Vec<CatalogItemDto> {
-        self.catalog.iter().map(CatalogItemDto::from).collect()
+        self.catalog
+            .read()
+            .expect("catalog lock")
+            .iter()
+            .map(CatalogItemDto::from)
+            .collect()
     }
 
-    fn plan_for(&self, software_id: &str) -> Result<&InstallPlan> {
+    /// Adds a registered plan, or replaces the plan with the same software id.
+    ///
+    /// Hosts use this to publish a new version after fetching a remote
+    /// catalog; the WebView still cannot register plans.
+    pub fn upsert_catalog(&self, plan: InstallPlan) {
+        let mut catalog = self.catalog.write().expect("catalog lock");
+        if let Some(existing) = catalog
+            .iter_mut()
+            .find(|existing| existing.software().id == plan.software().id)
+        {
+            *existing = plan;
+        } else {
+            catalog.push(plan);
+        }
+    }
+
+    fn plan_for(&self, software_id: &str) -> Result<InstallPlan> {
         self.catalog
+            .read()
+            .expect("catalog lock")
             .iter()
             .find(|plan| plan.software().id == software_id)
+            .cloned()
             .ok_or_else(|| Error::UnknownSoftware(software_id.to_owned()))
     }
 
@@ -130,7 +154,7 @@ impl LarderRuntime {
 
     /// Installs a registered software, suspending when elevation is required.
     pub async fn install(&self, software_id: &str) -> Result<InstallReply> {
-        let plan = self.plan_for(software_id)?.clone();
+        let plan = self.plan_for(software_id)?;
         let session = self.session();
         match session.install_with_elevation(plan).await? {
             InstallOutcome::Done(outcome) => Ok(InstallReply::Done {
@@ -157,7 +181,7 @@ impl LarderRuntime {
 
     /// Upgrades a registered software with its configured strategy.
     pub async fn upgrade(&self, software_id: &str) -> Result<UpgradeReply> {
-        let plan = self.plan_for(software_id)?.clone();
+        let plan = self.plan_for(software_id)?;
         let strategy = self
             .strategies
             .get(software_id)
@@ -264,7 +288,7 @@ impl LarderRuntime {
             }
             "resume" => {
                 let software_id = software_id.ok_or(Error::MissingSoftwareId)?;
-                let plan = self.plan_for(software_id)?.clone();
+                let plan = self.plan_for(software_id)?;
                 match session.resume_recovery(plan, install_id).await? {
                     InstallOutcome::Done(outcome) => Ok(RecoveryReply::Resumed {
                         outcome: OutcomeDto::from(outcome),
