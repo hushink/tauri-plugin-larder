@@ -170,6 +170,9 @@ pnpm install
 pnpm tauri dev
 ```
 
+发布从默认分支触发：工作流先完成 crates.io 与 npm 发布，成功后才创建 `vX.Y.Z` tag。首次令牌与
+后续信任发布的配置见 [RELEASING.md](RELEASING.md)（英文）。
+
 示例注册了 7 个组件，并由本地 HTTP 服务器提供带版本的 ZIP 构件。下载走 `larder-shaul`，安装使用
 内置的 `ArchiveZipInstaller`。构件与安装根都位于持久化的 per-user 目录，因此 `list_installed`
 在重启后仍能恢复状态。

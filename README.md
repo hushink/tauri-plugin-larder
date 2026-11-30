@@ -179,6 +179,10 @@ pnpm install
 pnpm tauri dev
 ```
 
+Releases run from the default branch: the workflow publishes first and creates the `vX.Y.Z` tag
+only after both registries succeed. See [RELEASING.md](RELEASING.md) for the first-publish token and
+trusted-publishing setup.
+
 The demo registers seven components and serves versioned ZIP artifacts from a local HTTP server.
 Downloads go through `larder-shaul`, and installs use the built-in `ArchiveZipInstaller`. Artifacts
 and install roots live in persistent per-user directories, so `list_installed` survives restarts.

@@ -8,8 +8,22 @@ repository = "https://github.com/hushink/larder"
 readme = "README.md"
 keywords = ["tauri", "plugin", "installer", "larder"]
 edition = "2024"
-rust-version = "1.92"
-exclude = ["/examples", "/dist-js", "/guest-js", "/node_modules"]
+rust-version = "1.95"
+exclude = [
+    "/examples",
+    "/dist-js",
+    "/guest-js",
+    "/node_modules",
+    "/.github",
+    "/scripts",
+    "/RELEASING.md",
+    "/package.json",
+    "/pnpm-lock.yaml",
+    "/pnpm-workspace.yaml",
+    "/rollup.config.js",
+    "/tsconfig.json",
+    "/.gitignore",
+]
 links = "tauri-plugin-larder"
 
 [package.metadata.platforms.support]

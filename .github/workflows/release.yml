@@ -1,0 +1,230 @@
+name: release
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Resolve the version and decide whether this run should publish. A tag is
+  # never created here; it is created only after both registries succeed.
+  prepare:
+    name: prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release_needed: ${{ steps.version.outputs.release_needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Resolve the version and decide whether to release
+        id: version
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+            echo "${GITHUB_REF_NAME} is not the default branch ${DEFAULT_BRANCH}; skipping."
+            echo "release_needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          version=$(node -p "require('./package.json').version")
+          node scripts/bump-version.mjs --check "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          tag_exists=false
+          if ! remote_tags=$(git ls-remote --tags origin "refs/tags/v${version}"); then
+            echo "failed to query remote tags; aborting."
+            exit 1
+          fi
+          if [ -n "$remote_tags" ]; then
+            tag_exists=true
+          fi
+
+          if [ "$tag_exists" = "true" ]; then
+            if gh release view "v${version}" >/dev/null 2>&1; then
+              echo "tag v${version} and its GitHub release already exist; skipping."
+              echo "release_needed=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "tag v${version} exists but its GitHub release is missing; will repair it after verifying registries."
+              echo "release_needed=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          echo "release_needed=true" >> "$GITHUB_OUTPUT"
+          echo "Will publish ${version}, then create tag v${version} and the GitHub release."
+
+  verify:
+    name: verify
+    needs: prepare
+    if: needs.prepare.outputs.release_needed == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  publish-crates:
+    name: publish crates.io
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.release_needed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check whether this version is already on crates.io
+        id: check
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          status=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "User-Agent: tauri-plugin-larder-release" \
+            "https://crates.io/api/v1/crates/tauri-plugin-larder/${VERSION}")
+          if [ "$status" = "200" ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "tauri-plugin-larder ${VERSION} is already on crates.io; skipping."
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # First publish only: a crate must exist before crates.io lets you
+      # configure trusted publishing. Enable the repository variable for the
+      # first release, then disable it and delete CARGO_REGISTRY_TOKEN.
+      - name: Publish with the first-release token
+        if: steps.check.outputs.published == 'false' && vars.TAURI_PLUGIN_LARDER_FIRST_PUBLISH == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish
+
+      - name: Authenticate with crates.io (trusted publishing)
+        if: steps.check.outputs.published == 'false' && vars.TAURI_PLUGIN_LARDER_FIRST_PUBLISH != 'true'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish with trusted publishing
+        if: steps.check.outputs.published == 'false' && vars.TAURI_PLUGIN_LARDER_FIRST_PUBLISH != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish
+
+  publish-npm:
+    name: publish npm
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.release_needed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.24.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Build guest-js
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Check whether this version is already on npm
+        id: check
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if npm view "tauri-plugin-larder@${VERSION}" version >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "tauri-plugin-larder ${VERSION} is already on npm; skipping."
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # First publish only: configure the npm trusted publisher after the
+      # package exists, then disable the variable and delete NPM_TOKEN.
+      - name: Publish with the first-release token
+        if: steps.check.outputs.published == 'false' && vars.TAURI_PLUGIN_LARDER_NPM_FIRST_PUBLISH == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public
+
+      # Subsequent publishes use npm OIDC trusted publishing. The npm CLI
+      # (>= 11.5.1, Node >= 22.14) detects the id-token permission automatically.
+      - name: Publish with trusted publishing
+        if: steps.check.outputs.published == 'false' && vars.TAURI_PLUGIN_LARDER_NPM_FIRST_PUBLISH != 'true'
+        run: npm publish --access public
+
+  # Runs only after both registries succeeded (or were already published).
+  # This is the first place the tag is created, so a failed publish never
+  # leaves a tag pointing at an unreleased version.
+  tag-and-release:
+    name: create tag and GitHub release
+    needs: [prepare, publish-crates, publish-npm]
+    if: needs.prepare.outputs.release_needed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Create the tag and GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if ! remote_tags=$(git ls-remote --tags origin "refs/tags/v${VERSION}"); then
+            echo "failed to query remote tags; aborting."
+            exit 1
+          fi
+          if [ -z "$remote_tags" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag "v${VERSION}"
+            git push origin "v${VERSION}"
+            echo "created tag v${VERSION}"
+          fi
+
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "GitHub release v${VERSION} already exists."
+          else
+            gh release create "v${VERSION}" --generate-notes --verify-tag
+          fi

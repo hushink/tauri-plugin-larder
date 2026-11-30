@@ -111,8 +111,8 @@ impl DemoServer {
                         let _ = request.respond(response);
                     }
                     None => {
-                        let _ =
-                            request.respond(Response::from_string("not found").with_status_code(404));
+                        let _ = request
+                            .respond(Response::from_string("not found").with_status_code(404));
                     }
                 }
             }
@@ -213,7 +213,9 @@ impl Installer for ElevatedInstaller {
     ) -> Result<Option<ElevationPlan>, LarderError> {
         let target = elevated_target(ctx.install_root);
         Ok(Some(ElevationPlan::new(vec![
-            ElevationAction::CreateDir { path: target.clone() },
+            ElevationAction::CreateDir {
+                path: target.clone(),
+            },
             ElevationAction::WriteFile {
                 path: target.join("elevated.txt"),
                 contents: b"created by the larder demo elevated helper\n".to_vec(),
@@ -397,10 +399,7 @@ fn run_elevated_helper(args: Vec<OsString>) -> Result<ElevationHelperResult, Str
 /// The plugin's `resume_elevation` command is intentionally not granted to the
 /// WebView; this demo host command calls the Rust API after the helper exits.
 #[tauri::command]
-async fn elevate_install(
-    app: tauri::AppHandle,
-    install_id: String,
-) -> Result<OutcomeDto, String> {
+async fn elevate_install(app: tauri::AppHandle, install_id: String) -> Result<OutcomeDto, String> {
     let envelope = app
         .larder()
         .pending_elevation(&install_id)
@@ -460,8 +459,7 @@ pub fn run() {
     let root = demo_root();
     let server = DemoServer::start();
 
-    let fetcher =
-        ShaulFetcher::new(larder_shaul::shaul::Config::default()).expect("shaul fetcher");
+    let fetcher = ShaulFetcher::new(larder_shaul::shaul::Config::default()).expect("shaul fetcher");
     let mut builder = LarderBuilder::new()
         .fetcher(Arc::new(fetcher))
         .installer(Arc::new(ArchiveZipInstaller::new()))
