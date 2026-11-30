@@ -1,0 +1,14 @@
+# Release policy:
+# - release-plz owns Cargo.toml versions and CHANGELOG.md.
+# - `release` publishes the crate but does NOT create tags or GitHub releases;
+#   the release workflow creates the tag only after crates.io AND npm succeed.
+# - The release PR is post-processed to also bump package.json to the Cargo
+#   version, so npm and the tag use exactly the version release-plz released.
+[workspace]
+release_always = true
+git_tag_enable = false
+git_release_enable = false
+changelog_update = true
+semver_check = true
+dependencies_update = false
+publish_timeout = "30m"

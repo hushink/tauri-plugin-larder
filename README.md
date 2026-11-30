@@ -179,8 +179,9 @@ pnpm install
 pnpm tauri dev
 ```
 
-Releases run from the default branch: the workflow publishes first and creates the `vX.Y.Z` tag
-only after both registries succeed. See [RELEASING.md](RELEASING.md) for the first-publish token and
+Releases are managed by release-plz: release PRs bump `Cargo.toml`/`CHANGELOG.md` and sync
+`package.json`; a default-branch push publishes the crate, then npm, and only then creates the
+aligned `vX.Y.Z` tag. See [RELEASING.md](RELEASING.md) for the first-publish token and
 trusted-publishing setup.
 
 The demo registers seven components and serves versioned ZIP artifacts from a local HTTP server.

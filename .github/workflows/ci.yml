@@ -107,6 +107,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --all-targets
 
+  version:
+    name: version alignment
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Cargo.toml and package.json agree
+        run: |
+          version=$(node -p "require('./package.json').version")
+          node scripts/bump-version.mjs --check "$version"
+
   package:
     name: package
     runs-on: ubuntu-latest
