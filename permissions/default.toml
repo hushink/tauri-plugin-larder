@@ -4,6 +4,7 @@ permissions = [
   "allow-list-catalog",
   "allow-list-installed",
   "allow-install",
+  "allow-install-many",
   "allow-upgrade",
   "allow-uninstall",
   "allow-respond-approval",

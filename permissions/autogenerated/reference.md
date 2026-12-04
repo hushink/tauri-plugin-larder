@@ -7,6 +7,7 @@ Default permissions for the larder installer plugin
 - `allow-list-catalog`
 - `allow-list-installed`
 - `allow-install`
+- `allow-install-many`
 - `allow-upgrade`
 - `allow-uninstall`
 - `allow-respond-approval`
@@ -71,6 +72,32 @@ Enables the install command without any pre-configured scope.
 <td>
 
 Denies the install command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`larder:allow-install-many`
+
+</td>
+<td>
+
+Enables the install_many command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`larder:deny-install-many`
+
+</td>
+<td>
+
+Denies the install_many command without any pre-configured scope.
 
 </td>
 </tr>
@@ -253,6 +280,32 @@ Enables the resume_uninstall_elevation command without any pre-configured scope.
 <td>
 
 Denies the resume_uninstall_elevation command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`larder:allow-resume-upgrade-elevation`
+
+</td>
+<td>
+
+Enables the resume_upgrade_elevation command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`larder:deny-resume-upgrade-elevation`
+
+</td>
+<td>
+
+Denies the resume_upgrade_elevation command without any pre-configured scope.
 
 </td>
 </tr>

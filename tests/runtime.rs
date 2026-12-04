@@ -1,18 +1,20 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use larder::{
     ApprovalBroker, ApprovalDecision, ApprovalRequest, CancellationToken, ElevationAction,
     ElevationPlan, Error as LarderError, InstallCtx, InstallPlan, InstalledArtifact, Installer,
-    JOURNAL_SCHEMA_VERSION, Journal, JsonReceiptStore, Manifest, Receipt, ReceiptStore, RiskKind,
-    RiskLevel, RiskPolicy, Scope, Session,
+    Journal, JsonReceiptStore, Manifest, Receipt, ReceiptStore, RiskKind, RiskLevel, RiskPolicy,
+    Scope, Session,
 };
-use larder_testkit::{FakeFetcher, RecordingInstaller};
+use larder_testkit::{FakeFetcher, RecordingInstaller, RecordingSink};
 use tauri_plugin_larder::{
-    ApprovalGateway, ApprovalSenders, Error, GatewayApprovalBroker, InstallReply, LarderRuntime,
-    RecoveryReply, SessionFactory, UninstallReply,
+    ApprovalGateway, ApprovalRequestDto, ApprovalSenders, BatchInstallItem, Error, EventDto,
+    GatewayApprovalBroker, InstallReply, LarderRuntime, RecoveryAction, RecoveryReply,
+    SessionFactory, UninstallReply, UpgradeReply,
 };
 
 const ARCHIVE_MANIFEST: &str = r#"
@@ -79,6 +81,54 @@ verify = { sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938
 installer = { kind = "archive.zip" }
 "#;
 
+const ELEVATED_MANIFEST: &str = r#"
+schema_version = 1
+
+[[software]]
+id = "elevated-app"
+name = "Elevated App"
+version = "1.0.0"
+default_scope = "private"
+
+[[software.artifacts]]
+id = "app"
+source = { url = "https://example.com/elevated.pkg" }
+verify = { sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" }
+installer = { kind = "macos.pkg" }
+"#;
+
+const ELEVATED_OLD_MANIFEST: &str = r#"
+schema_version = 1
+
+[[software]]
+id = "elevated-app"
+name = "Elevated App"
+version = "0.9.0"
+default_scope = "private"
+
+[[software.artifacts]]
+id = "app"
+source = { url = "https://example.com/elevated-old.zip" }
+verify = { sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" }
+installer = { kind = "archive.zip" }
+"#;
+
+const UNSUPPORTED_MANIFEST: &str = r#"
+schema_version = 1
+
+[[software]]
+id = "unsupported-app"
+name = "Unsupported App"
+version = "1.0.0"
+default_scope = "private"
+
+[[software.artifacts]]
+id = "app"
+source = { url = "https://example.com/unsupported.bin" }
+verify = { sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" }
+installer = { kind = "custom", name = "missing" }
+"#;
+
 struct FixedGateway {
     approve: bool,
     requests: Mutex<Vec<ApprovalRequest>>,
@@ -120,14 +170,25 @@ impl ApprovalGateway for CancellingGateway {
     }
 }
 
-fn approval_request() -> ApprovalRequest {
-    ApprovalRequest {
-        id: 7,
-        install_id: Some("install-1".to_owned()),
-        software_id: "demo-app".to_owned(),
-        summary: "Install Demo App 1.0.0".to_owned(),
-        risks: Vec::new(),
+struct SlowGateway;
+
+#[async_trait]
+impl ApprovalGateway for SlowGateway {
+    async fn approve(&self, _request: &ApprovalRequest) -> bool {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        true
     }
+}
+
+async fn approval_request() -> ApprovalRequest {
+    let fixture = fixture(&[MSI_MANIFEST], true);
+    fixture.runtime.install("demo-app").await.expect("install");
+    fixture
+        .gateway
+        .requests()
+        .into_iter()
+        .next()
+        .expect("approval request")
 }
 
 struct ElevatingInstaller;
@@ -164,39 +225,53 @@ struct Fixture {
     runtime: LarderRuntime,
     approvals: ApprovalSenders,
     gateway: Arc<FixedGateway>,
+    sink: Arc<RecordingSink>,
     session: Session,
     store: Arc<JsonReceiptStore>,
     cancel: CancellationToken,
 }
 
 fn fixture(manifests: &[&str], approve: bool) -> Fixture {
+    fixture_with_ttl(manifests, approve, None)
+}
+
+fn fixture_with_ttl(manifests: &[&str], approve: bool, elevation_ttl: Option<Duration>) -> Fixture {
     let root = tempfile::tempdir().expect("root");
     let receipts = tempfile::tempdir().expect("receipts");
     let work = tempfile::tempdir().expect("work");
     let gateway = Arc::new(FixedGateway::new(approve));
-    let approvals: ApprovalSenders = Arc::new(Mutex::new(HashMap::new()));
+    let sink = Arc::new(RecordingSink::default());
+    let approvals = ApprovalSenders::default();
     let store = Arc::new(JsonReceiptStore::new(receipts.path()));
     let cancel = CancellationToken::new();
 
-    let session = Session::builder()
+    let mut builder = Session::builder()
         .fetcher(Arc::new(FakeFetcher::new(b"hello")))
         .installer(Arc::new(RecordingInstaller::new("archive.zip")))
         .installer(Arc::new(RecordingInstaller::new("windows.msi")))
         .installer(Arc::new(ElevatingInstaller))
         .receipt_store(store.clone())
+        .event_sink(sink.clone())
         .approval_broker(Arc::new(GatewayApprovalBroker::new(gateway.clone())))
-        .risk_policy(RiskPolicy::default().with(RiskKind::DestructiveDelete, RiskLevel::Allow))
+        .risk_policy(
+            RiskPolicy::default()
+                .with(RiskKind::DestructiveDelete, RiskLevel::Allow)
+                .with(RiskKind::RunScript, RiskLevel::Allow),
+        )
         .work_dir(work.path())
-        .cancel_token(cancel.clone())
-        .build()
-        .expect("session");
+        .cancel_token(cancel.clone());
+    if let Some(ttl) = elevation_ttl {
+        builder = builder.elevation_ttl(ttl);
+    }
+    let session = builder.build().expect("session");
 
     let plans: Vec<_> = manifests
         .iter()
         .map(|manifest| {
-            Manifest::from_toml(manifest)
-                .expect("manifest")
-                .plan("demo-app")
+            let manifest = Manifest::from_toml(manifest).expect("manifest");
+            let software_id = manifest.software.first().expect("software").id.clone();
+            manifest
+                .plan(&software_id)
                 .expect("software")
                 .private_root(root.path())
         })
@@ -219,6 +294,7 @@ fn fixture(manifests: &[&str], approve: bool) -> Fixture {
         runtime,
         approvals,
         gateway,
+        sink,
         session,
         store,
         cancel,
@@ -261,7 +337,7 @@ fn factory_fixture(manifests: &[&str]) -> FactoryFixture {
     let work = tempfile::tempdir().expect("work");
     let store = Arc::new(JsonReceiptStore::new(receipts.path()));
     let gateway = Arc::new(FixedGateway::new(true));
-    let approvals: ApprovalSenders = Arc::new(Mutex::new(HashMap::new()));
+    let approvals = ApprovalSenders::default();
     let factory = Arc::new(TestSessionFactory {
         work: work.path().to_path_buf(),
         store: store.clone(),
@@ -271,9 +347,10 @@ fn factory_fixture(manifests: &[&str]) -> FactoryFixture {
     let plans: Vec<_> = manifests
         .iter()
         .map(|manifest| {
-            Manifest::from_toml(manifest)
-                .expect("manifest")
-                .plan("demo-app")
+            let manifest = Manifest::from_toml(manifest).expect("manifest");
+            let software_id = manifest.software.first().expect("software").id.clone();
+            manifest
+                .plan(&software_id)
                 .expect("software")
                 .private_root(root.path())
         })
@@ -330,6 +407,122 @@ async fn install_returns_done_with_a_receipt() {
 }
 
 #[tokio::test]
+async fn install_many_reports_done_and_awaiting_elevation_items() {
+    let fixture = fixture(&[ARCHIVE_MANIFEST, ELEVATED_MANIFEST], true);
+
+    let items = fixture
+        .runtime
+        .install_many(&["demo-app".to_owned(), "elevated-app".to_owned()])
+        .await
+        .expect("batch install");
+
+    assert_eq!(items.len(), 2);
+    let BatchInstallItem::Done {
+        software_id,
+        outcome,
+    } = &items[0]
+    else {
+        panic!("expected a completed item: {:?}", items[0]);
+    };
+    assert_eq!(software_id, "demo-app");
+    assert!(outcome.receipt_id.is_some());
+
+    let BatchInstallItem::AwaitingElevation {
+        software_id,
+        install_id,
+        envelope,
+    } = &items[1]
+    else {
+        panic!("expected an elevation item: {:?}", items[1]);
+    };
+    assert_eq!(software_id, "elevated-app");
+    assert!(!envelope.actions.is_empty());
+    assert!(fixture.runtime.pending_elevation(install_id).is_some());
+
+    let outcome = fixture
+        .runtime
+        .resume_elevation(install_id, envelope.actions.len())
+        .await
+        .expect("resume");
+    assert_eq!(outcome.installed, ["app"]);
+}
+
+#[tokio::test]
+async fn install_many_reports_per_item_failures_in_order() {
+    let fixture = fixture(&[ARCHIVE_MANIFEST, UNSUPPORTED_MANIFEST], true);
+
+    let items = fixture
+        .runtime
+        .install_many(&["demo-app".to_owned(), "unsupported-app".to_owned()])
+        .await
+        .expect("batch install");
+
+    assert_eq!(items.len(), 2);
+    assert!(matches!(
+        &items[0],
+        BatchInstallItem::Done { software_id, .. } if software_id == "demo-app"
+    ));
+    let BatchInstallItem::Failed { software_id, error } = &items[1] else {
+        panic!("expected a failed item: {:?}", items[1]);
+    };
+    assert_eq!(software_id, "unsupported-app");
+    assert_eq!(error.code, "unsupportedInstaller");
+}
+
+#[tokio::test]
+async fn install_many_rejects_unknown_software_before_starting() {
+    let fixture = fixture(&[ARCHIVE_MANIFEST], true);
+
+    let error = fixture
+        .runtime
+        .install_many(&["missing".to_owned(), "demo-app".to_owned()])
+        .await
+        .expect_err("unknown ids must be rejected");
+
+    assert!(
+        matches!(error, Error::UnknownSoftware(ref id) if id == "missing"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        fixture
+            .runtime
+            .list_installed()
+            .await
+            .expect("list installed")
+            .is_empty(),
+        "no job may start when the batch contains an unknown id"
+    );
+}
+
+#[tokio::test]
+async fn event_dto_maps_engine_events() {
+    let fixture = fixture(&[ARCHIVE_MANIFEST], true);
+    fixture.runtime.install("demo-app").await.expect("install");
+    let event = fixture
+        .sink
+        .events()
+        .into_iter()
+        .next()
+        .expect("engine event");
+
+    let dto = EventDto::from(&event);
+
+    assert_eq!(dto.seq, event.seq);
+    assert_eq!(dto.software_id, event.software_id);
+    assert_eq!(dto.install_id, event.install_id);
+    assert_eq!(dto.artifact_id, event.artifact_id);
+    assert_eq!(dto.code, event.code);
+    assert_eq!(dto.message, event.message);
+    assert_ne!(dto.phase, "unknown");
+    assert_ne!(dto.severity, "unknown");
+    if let Some(progress) = &event.progress {
+        let dto_progress = dto.progress.as_ref().expect("progress");
+        assert_eq!(dto_progress.downloaded_bytes, progress.downloaded_bytes);
+        assert_eq!(dto_progress.total_bytes, progress.total_bytes);
+    }
+}
+
+#[tokio::test]
 async fn unknown_software_is_rejected_without_side_effects() {
     let fixture = fixture(&[ARCHIVE_MANIFEST], true);
 
@@ -360,6 +553,16 @@ async fn approval_requests_reach_the_gateway() {
             .iter()
             .any(|risk| risk.kind == RiskKind::SystemPackageManager)
     );
+
+    let dto = ApprovalRequestDto::from(&requests[0]);
+    assert_eq!(dto.id, requests[0].id);
+    assert_eq!(dto.install_id, requests[0].install_id);
+    assert_eq!(dto.software_id, requests[0].software_id);
+    assert_eq!(dto.summary_code, requests[0].summary_code);
+    assert_eq!(dto.summary, requests[0].summary);
+    assert_eq!(dto.risks.len(), requests[0].risks.len());
+    assert_eq!(dto.risks[0].kind, requests[0].risks[0].kind.to_string());
+    assert_eq!(dto.risks[0].detail, requests[0].risks[0].detail);
 }
 
 #[tokio::test]
@@ -386,7 +589,7 @@ async fn cancelled_session_broker_rejects_before_asking_the_gateway() {
     let broker = GatewayApprovalBroker::with_cancel(gateway.clone(), cancel.clone());
     cancel.cancel();
 
-    let decision = broker.request(approval_request()).await;
+    let decision = broker.request(approval_request().await).await;
 
     assert_eq!(decision, ApprovalDecision::Reject);
     assert!(
@@ -405,7 +608,17 @@ async fn cancelled_session_broker_rejects_after_the_gateway_approves() {
         cancel,
     );
 
-    let decision = broker.request(approval_request()).await;
+    let decision = broker.request(approval_request().await).await;
+
+    assert_eq!(decision, ApprovalDecision::Reject);
+}
+
+#[tokio::test]
+async fn approval_timeout_rejects_unanswered_requests() {
+    let broker = GatewayApprovalBroker::new(Arc::new(SlowGateway))
+        .with_timeout(Some(Duration::from_millis(10)));
+
+    let decision = broker.request(approval_request().await).await;
 
     assert_eq!(decision, ApprovalDecision::Reject);
 }
@@ -414,11 +627,7 @@ async fn cancelled_session_broker_rejects_after_the_gateway_approves() {
 async fn resolve_approval_answers_pending_requests() {
     let fixture = fixture(&[ARCHIVE_MANIFEST], true);
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    fixture
-        .approvals
-        .lock()
-        .expect("approvals lock")
-        .insert(7, sender);
+    fixture.approvals.insert(7, sender, None);
 
     fixture
         .runtime
@@ -509,6 +718,35 @@ async fn elevation_handoff_is_stored_and_resumable() {
 }
 
 #[tokio::test]
+async fn expired_elevation_handoffs_are_dropped() {
+    let fixture = fixture_with_ttl(&[PKG_MANIFEST], true, Some(Duration::ZERO));
+    let reply = fixture.runtime.install("demo-app").await.expect("install");
+    let InstallReply::AwaitingElevation {
+        install_id,
+        envelope,
+        ..
+    } = reply
+    else {
+        panic!("expected an elevation handoff");
+    };
+
+    assert!(
+        fixture.runtime.pending_elevation(&install_id).is_none(),
+        "an expired handoff must not be readable"
+    );
+
+    let error = fixture
+        .runtime
+        .resume_elevation(&install_id, envelope.actions.len())
+        .await
+        .expect_err("an expired handoff must not resume");
+    assert!(
+        matches!(error, Error::MissingHandoff(ref id) if id == &install_id),
+        "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
 async fn pending_elevation_returns_the_approval_envelope_to_the_host() {
     let fixture = fixture(&[PKG_MANIFEST], true);
     let reply = fixture.runtime.install("demo-app").await.expect("install");
@@ -560,6 +798,163 @@ async fn resumed_elevation_completes_the_install() {
 
     assert_eq!(outcome.installed, vec!["app".to_owned()]);
     assert!(outcome.receipt_id.is_some());
+}
+
+#[tokio::test]
+async fn elevated_upgrade_suspends_and_resumes() {
+    let fixture = fixture(&[ELEVATED_MANIFEST], true);
+    let old_plan = Manifest::from_toml(ELEVATED_OLD_MANIFEST)
+        .expect("manifest")
+        .plan("elevated-app")
+        .expect("software")
+        .private_root(fixture.root.clone());
+    let old = fixture
+        .session
+        .install(old_plan)
+        .await
+        .expect("seed old version");
+    let old_receipt = old.receipt_id.expect("old receipt");
+
+    let reply = fixture
+        .runtime
+        .upgrade("elevated-app")
+        .await
+        .expect("upgrade");
+    let UpgradeReply::AwaitingElevation {
+        install_id,
+        software_id,
+        previous_receipt_id,
+        previous_version,
+        envelope,
+    } = reply
+    else {
+        panic!("expected an elevation handoff: {reply:?}");
+    };
+    assert_eq!(software_id, "elevated-app");
+    assert_eq!(previous_receipt_id.as_deref(), Some(old_receipt.as_str()));
+    assert_eq!(previous_version.as_deref(), Some("0.9.0"));
+    assert!(fixture.runtime.pending_elevation(&install_id).is_some());
+
+    let reply = fixture
+        .runtime
+        .resume_upgrade_elevation(&install_id, envelope.actions.len())
+        .await
+        .expect("resume upgrade");
+    let UpgradeReply::Done { outcome, previous } = reply else {
+        panic!("expected a completed upgrade");
+    };
+    assert_eq!(outcome.installed, ["app"]);
+    let previous = previous.expect("previous version");
+    assert_eq!(previous.receipt_id, old_receipt);
+    assert!(previous.removed);
+
+    let installed = fixture
+        .runtime
+        .list_installed()
+        .await
+        .expect("list installed");
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].software_version, "1.0.0");
+}
+
+#[tokio::test]
+async fn expired_upgrade_handoffs_are_dropped() {
+    let fixture = fixture_with_ttl(&[ELEVATED_MANIFEST], true, Some(Duration::ZERO));
+    let old_plan = Manifest::from_toml(ELEVATED_OLD_MANIFEST)
+        .expect("manifest")
+        .plan("elevated-app")
+        .expect("software")
+        .private_root(fixture.root.clone());
+    fixture
+        .session
+        .install(old_plan)
+        .await
+        .expect("seed old version");
+
+    let reply = fixture
+        .runtime
+        .upgrade("elevated-app")
+        .await
+        .expect("upgrade");
+    let UpgradeReply::AwaitingElevation {
+        install_id,
+        envelope,
+        ..
+    } = reply
+    else {
+        panic!("expected an elevation handoff");
+    };
+
+    assert!(
+        fixture.runtime.pending_elevation(&install_id).is_none(),
+        "an expired upgrade handoff must not be readable"
+    );
+    let error = fixture
+        .runtime
+        .resume_upgrade_elevation(&install_id, envelope.actions.len())
+        .await
+        .expect_err("an expired upgrade handoff must not resume");
+    assert!(
+        matches!(error, Error::MissingHandoff(ref id) if id == &install_id),
+        "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
+async fn cancel_clears_upgrade_handoffs() {
+    let fixture = fixture(&[ELEVATED_MANIFEST], true);
+    let old_plan = Manifest::from_toml(ELEVATED_OLD_MANIFEST)
+        .expect("manifest")
+        .plan("elevated-app")
+        .expect("software")
+        .private_root(fixture.root.clone());
+    fixture
+        .session
+        .install(old_plan)
+        .await
+        .expect("seed old version");
+
+    let reply = fixture
+        .runtime
+        .upgrade("elevated-app")
+        .await
+        .expect("upgrade");
+    let UpgradeReply::AwaitingElevation {
+        install_id,
+        envelope,
+        ..
+    } = reply
+    else {
+        panic!("expected an elevation handoff");
+    };
+
+    fixture.runtime.cancel().expect("cancel");
+
+    let error = fixture
+        .runtime
+        .resume_upgrade_elevation(&install_id, envelope.actions.len())
+        .await
+        .expect_err("cancel must drop pending upgrade handoffs");
+    assert!(
+        matches!(error, Error::MissingHandoff(ref id) if id == &install_id),
+        "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
+async fn resume_upgrade_rejects_unknown_handoffs() {
+    let fixture = fixture(&[ELEVATED_MANIFEST], true);
+
+    let error = fixture
+        .runtime
+        .resume_upgrade_elevation("missing", 0)
+        .await
+        .expect_err("unknown upgrade handoffs must be rejected");
+
+    assert!(
+        matches!(error, Error::MissingHandoff(ref id) if id == "missing"),
+        "unexpected error: {error}"
+    );
 }
 
 #[tokio::test]
@@ -616,25 +1011,18 @@ async fn upgrade_reports_the_previous_version() {
 
     let reply = runtime.upgrade("demo-app").await.expect("upgrade");
 
-    assert_eq!(reply.outcome.installed, vec!["app".to_owned()]);
-    let previous = reply.previous.expect("previous version");
+    let UpgradeReply::Done { outcome, previous } = reply else {
+        panic!("expected a completed upgrade");
+    };
+    assert_eq!(outcome.installed, vec!["app".to_owned()]);
+    let previous = previous.expect("previous version");
     assert_eq!(previous.receipt_id, old_receipt);
     assert_eq!(previous.version, "1.0.0");
     assert!(previous.removed);
 }
 
 fn orphan_journal(install_id: &str) -> Journal {
-    Journal {
-        schema_version: JOURNAL_SCHEMA_VERSION,
-        install_id: install_id.to_owned(),
-        software_id: "demo-app".to_owned(),
-        software_version: "1.0.0".to_owned(),
-        created_at_unix: 0,
-        base_root: None,
-        install_root: None,
-        phase: larder::JournalPhase::Started,
-        completed: Vec::new(),
-    }
+    Journal::new(install_id, "demo-app", "1.0.0", 0)
 }
 
 #[tokio::test]
@@ -670,7 +1058,7 @@ async fn abandon_recovery_clears_the_journal() {
 
     fixture
         .runtime
-        .recover("install-leftover", "abandon", None)
+        .recover("install-leftover", RecoveryAction::Abandon, None)
         .await
         .expect("abandon recovery");
 
@@ -684,36 +1072,10 @@ async fn abandon_recovery_clears_the_journal() {
     );
 }
 
-#[tokio::test]
-async fn unknown_recovery_actions_are_rejected() {
-    let fixture = fixture(&[ARCHIVE_MANIFEST], true);
-
-    let error = fixture
-        .runtime
-        .recover("install-leftover", "restart", None)
-        .await
-        .expect_err("unknown actions are rejected");
-
-    assert!(
-        matches!(error, Error::UnsupportedRecoveryAction(ref action) if action == "restart"),
-        "unexpected error: {error}"
-    );
-}
-
 fn crashed_journal(fixture: &Fixture, install_id: &str) -> Journal {
     let install_root = fixture.root.join("demo-app").join("1.0.0");
     std::fs::create_dir_all(&install_root).expect("install root");
-    Journal {
-        schema_version: JOURNAL_SCHEMA_VERSION,
-        install_id: install_id.to_owned(),
-        software_id: "demo-app".to_owned(),
-        software_version: "1.0.0".to_owned(),
-        created_at_unix: 0,
-        base_root: Some(fixture.root.clone()),
-        install_root: Some(install_root),
-        phase: larder::JournalPhase::Started,
-        completed: Vec::new(),
-    }
+    Journal::new(install_id, "demo-app", "1.0.0", 0).with_roots(fixture.root.clone(), install_root)
 }
 
 #[tokio::test]
@@ -727,7 +1089,7 @@ async fn recover_resumes_a_crashed_install() {
 
     let reply = fixture
         .runtime
-        .recover("install-crashed", "resume", Some("demo-app"))
+        .recover("install-crashed", RecoveryAction::Resume, Some("demo-app"))
         .await
         .expect("resume recovery");
     let RecoveryReply::Resumed { outcome } = reply else {
@@ -760,7 +1122,7 @@ async fn recover_rolls_back_a_crashed_install() {
 
     let reply = fixture
         .runtime
-        .recover("install-crashed", "rollback", None)
+        .recover("install-crashed", RecoveryAction::Rollback, None)
         .await
         .expect("rollback recovery");
     let RecoveryReply::RolledBack { report } = reply else {
@@ -790,7 +1152,7 @@ async fn resume_recovery_requires_a_software_id() {
 
     let error = fixture
         .runtime
-        .recover("install-crashed", "resume", None)
+        .recover("install-crashed", RecoveryAction::Resume, None)
         .await
         .expect_err("resume needs the software id");
     assert!(
@@ -841,7 +1203,7 @@ async fn list_installed_is_empty_without_a_store() {
         session,
         cancel,
         vec![plan],
-        Arc::new(Mutex::new(HashMap::new())),
+        ApprovalSenders::default(),
         HashMap::new(),
         None,
     );
@@ -906,16 +1268,12 @@ async fn list_installed_sorts_by_software_id_then_installed_at() {
 async fn cancel_rejects_pending_approvals() {
     let fixture = fixture(&[ARCHIVE_MANIFEST], true);
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    fixture
-        .approvals
-        .lock()
-        .expect("approvals lock")
-        .insert(7, sender);
+    fixture.approvals.insert(7, sender, None);
 
     fixture.runtime.cancel().expect("cancel");
 
     assert!(!receiver.await.expect("decision"));
-    assert!(fixture.approvals.lock().expect("approvals lock").is_empty());
+    assert!(fixture.approvals.is_empty());
 }
 
 #[tokio::test]
@@ -1041,8 +1399,11 @@ async fn upgrade_after_upsert_reports_the_previous_version() {
         .upsert_catalog(upgraded_plan(&fixture, "1.1.0"));
     let reply = fixture.runtime.upgrade("demo-app").await.expect("upgrade");
 
-    assert_eq!(reply.outcome.installed, vec!["app".to_owned()]);
-    let previous = reply.previous.expect("previous version");
+    let UpgradeReply::Done { outcome, previous } = reply else {
+        panic!("expected a completed upgrade");
+    };
+    assert_eq!(outcome.installed, vec!["app".to_owned()]);
+    let previous = previous.expect("previous version");
     assert_eq!(previous.receipt_id, old_receipt);
     assert_eq!(previous.version, "1.0.0");
     assert!(previous.removed);

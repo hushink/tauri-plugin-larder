@@ -16,6 +16,8 @@ exclude = [
     "/node_modules",
     "/.github",
     "/scripts",
+    # References guest-js/bindings.ts, which is not part of the crate package.
+    "/tests/bindings.rs",
     "/RELEASING.md",
     "/package.json",
     "/pnpm-lock.yaml",
@@ -33,23 +35,36 @@ macos = { level = "full" }
 android = { level = "none" }
 ios = { level = "none" }
 
+[features]
+default = []
+# Forwards larder's `tracing` feature so hosts can use `TracingLogger` and
+# `TracingObserver` without depending on larder directly.
+tracing = ["larder/tracing"]
+# Forwards larder's optional 0.5/0.6 capabilities.
+cache = ["larder/cache"]
+sources = ["larder/sources"]
+sevenz = ["larder/sevenz"]
+# Generates the TypeScript contract in `guest-js/bindings.ts`.
+ts = ["dep:ts-rs"]
+
 [dependencies]
-larder = "0.1"
+larder = "0.6.0"
+ts-rs = { version = "12", optional = true }
 tauri = { version = "2.13.0" }
 serde = { version = "1.0", features = ["derive"] }
 async-trait = "0.1"
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
 
 [build-dependencies]
 tauri-plugin = { version = "2.8.0", features = ["build"] }
 
 [dev-dependencies]
-larder-shaul = "0.1"
-larder-testkit = "0.1"
+larder-shaul = "0.6.0"
+larder-testkit = "0.6.0"
 serde_json = "1"
 sha2 = "0.11"
 tempfile = "3"
 tiny_http = "0.12"
-tokio = { version = "1", features = ["macros", "rt", "sync"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 zip = "9"

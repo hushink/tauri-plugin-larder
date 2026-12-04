@@ -1,0 +1,2 @@
+# The ts-rs contract is compared byte-for-byte in tests/bindings.rs.
+guest-js/bindings.ts text eol=lf

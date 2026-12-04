@@ -246,11 +246,6 @@ fn simulate_release(
     state: tauri::State<'_, DemoState>,
 ) -> Result<(), String> {
     for (id, name, fallback_version) in CATALOG {
-        // larder's upgrade path does not take elevation handoffs; keep the
-        // elevated demo pinned to its installed version.
-        if *id == "elevated-demo" {
-            continue;
-        }
         let current = app
             .larder()
             .catalog()
@@ -394,15 +389,14 @@ fn run_elevated_helper(args: Vec<OsString>) -> Result<ElevationHelperResult, Str
     Ok(result)
 }
 
-/// Executes the pending envelope through a UAC-elevated helper, then resumes.
-///
-/// The plugin's `resume_elevation` command is intentionally not granted to the
-/// WebView; this demo host command calls the Rust API after the helper exits.
-#[tauri::command]
-async fn elevate_install(app: tauri::AppHandle, install_id: String) -> Result<OutcomeDto, String> {
+/// Executes the pending envelope through a UAC-elevated helper.
+async fn execute_pending_envelope(
+    app: &tauri::AppHandle,
+    install_id: &str,
+) -> Result<ElevationHelperResult, String> {
     let envelope = app
         .larder()
-        .pending_elevation(&install_id)
+        .pending_elevation(install_id)
         .ok_or_else(|| format!("no pending elevation for `{install_id}`"))?;
     let envelope_path = std::env::temp_dir().join(format!("larder-envelope-{install_id}.json"));
     let envelope_arg = envelope_path.to_string_lossy().replace('\\', "/");
@@ -425,8 +419,31 @@ async fn elevate_install(app: tauri::AppHandle, install_id: String) -> Result<Ou
     if let Some(error) = result.error {
         return Err(error);
     }
+    Ok(result)
+}
+
+/// Executes the pending install envelope, then resumes the install.
+///
+/// The plugin's `resume_elevation` command is intentionally not granted to the
+/// WebView; this demo host command calls the Rust API after the helper exits.
+#[tauri::command]
+async fn elevate_install(app: tauri::AppHandle, install_id: String) -> Result<OutcomeDto, String> {
+    let result = execute_pending_envelope(&app, &install_id).await?;
     app.larder()
         .resume_elevation(&install_id, result.executed_actions)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Executes the pending upgrade envelope, then resumes the upgrade.
+#[tauri::command]
+async fn elevate_upgrade(
+    app: tauri::AppHandle,
+    install_id: String,
+) -> Result<tauri_plugin_larder::UpgradeReply, String> {
+    let result = execute_pending_envelope(&app, &install_id).await?;
+    app.larder()
+        .resume_upgrade_elevation(&install_id, result.executed_actions)
         .await
         .map_err(|error| error.to_string())
 }
@@ -464,6 +481,9 @@ pub fn run() {
         .fetcher(Arc::new(fetcher))
         .installer(Arc::new(ArchiveZipInstaller::new()))
         .installer(Arc::new(ElevatedInstaller))
+        // The demo serves artifacts from a local plain-HTTP server; larder
+        // accepts HTTPS only unless the host opts in.
+        .allow_insecure_transport(true)
         // Rollback deletes files, so the demo asks the UI before doing it.
         .risk_policy(
             RiskPolicy::default().with(RiskKind::DestructiveDelete, RiskLevel::RequireApproval),
@@ -479,6 +499,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             simulate_release,
             elevate_install,
+            elevate_upgrade,
             cleanup_elevated_demo
         ])
         .plugin(builder.build())

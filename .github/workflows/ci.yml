@@ -52,10 +52,16 @@ jobs:
           cargo fmt --manifest-path examples/tauri-app/src-tauri/Cargo.toml -- --check
 
       - name: Rust clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Rust tests
         run: cargo test --all-targets
+
+      - name: Rust tests (tracing feature)
+        run: cargo check --all-targets --features tracing
+
+      - name: TypeScript contract
+        run: cargo test --features ts --test bindings
 
       - uses: pnpm/action-setup@v4
         with:

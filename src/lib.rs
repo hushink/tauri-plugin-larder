@@ -19,14 +19,14 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use larder::{
     ApprovalBroker, CancellationToken, Clock, CodesignPolicy, ConflictResolver, EnvironmentStore,
     EventSink, Fetcher, InstallPlan, Installer, InstallerFactory, JsonReceiptStore, KnownFolders,
-    ProcessInspector, ReceiptStore, RiskPolicy, RootLock, RootPolicy, Session, UpgradeStrategy,
-    UserDataBroker,
+    Logger, Observer, ProcessInspector, ReceiptStore, RiskPolicy, RootLock, RootPolicy, Session,
+    SessionBuilder, UpgradeStrategy, UserDataBroker,
 };
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::{Manager, Runtime};
@@ -38,6 +38,7 @@ mod commands;
 mod desktop;
 mod error;
 mod gateway;
+mod lock;
 mod models;
 mod runtime;
 
@@ -45,10 +46,11 @@ pub use desktop::Larder;
 pub use error::{Error, Result};
 pub use gateway::{ApprovalGateway, GatewayApprovalBroker};
 pub use models::{
-    ActionDto, ApprovalRequestDto, ArtifactSummaryDto, CatalogItemDto, ElevationRequiredDto,
-    EnvelopeDto, EnvironmentDto, EventDto, InstallReply, InstalledItemDto, InstalledPathsDto,
-    OutcomeDto, PreviousVersionDto, ProcessUsageDto, ProgressDto, RecoveryItemDto, RecoveryReply,
-    RiskItemDto, RollbackReportDto, UninstallOutcomeDto, UninstallReply, UpgradeReply,
+    ActionDto, ApprovalRequestDto, ArtifactSummaryDto, BatchErrorDto, BatchInstallItem,
+    CatalogItemDto, ElevationRequiredDto, EnvelopeDto, EnvironmentDto, EventDto, InstallReply,
+    InstalledItemDto, InstalledPathsDto, OutcomeDto, PreviousVersionDto, ProcessUsageDto,
+    ProgressDto, RecoveryAction, RecoveryItemDto, RecoveryReply, RiskItemDto, RollbackReportDto,
+    UninstallOutcomeDto, UninstallReply, UpgradeReply,
 };
 pub use runtime::{ApprovalSenders, LarderRuntime, SessionFactory};
 
@@ -58,6 +60,9 @@ pub const EVENT_EVENT: &str = "larder://event";
 pub const EVENT_APPROVAL_REQUEST: &str = "larder://approval-request";
 /// The event name for approved envelopes that need an elevated process.
 pub const EVENT_ELEVATION_REQUIRED: &str = "larder://elevation-required";
+
+/// How long an approval request waits for an answer before it is rejected.
+pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Extensions to [`tauri::App`], [`tauri::AppHandle`] and [`tauri::Window`] to access the larder APIs.
 pub trait LarderExt<R: Runtime> {
@@ -76,6 +81,15 @@ pub(crate) fn default_state_dirs(app_data_dir: &Path) -> (PathBuf, PathBuf) {
         app_data_dir.join("larder").join("receipts"),
         app_data_dir.join("larder").join("work"),
     )
+}
+
+/// Customizes larder's [`SessionBuilder`] before a session is created.
+///
+/// The plugin's own options are applied first, so a configurator can add or
+/// override any larder option without waiting for a plugin release.
+pub trait SessionConfigurator: Send + Sync {
+    /// Applies custom options to a freshly created builder.
+    fn configure(&self, builder: SessionBuilder) -> SessionBuilder;
 }
 
 /// Everything needed to build a fresh larder session.
@@ -98,13 +112,19 @@ struct SessionConfig {
     process_inspector: Option<Arc<dyn ProcessInspector>>,
     conflict_resolver: Option<Arc<dyn ConflictResolver>>,
     clock: Option<Arc<dyn Clock>>,
+    logger: Option<Arc<dyn Logger>>,
+    observer: Option<Arc<dyn Observer>>,
     max_concurrency: Option<usize>,
     elevation_ttl: Option<Duration>,
     elevation_mac_key: Option<Vec<u8>>,
     trusted_artifact_keys: Vec<String>,
     allow_downgrade: Option<bool>,
+    allow_insecure_transport: Option<bool>,
+    auto_rollback: Option<bool>,
     strip_quarantine: Option<bool>,
     work_dir: Option<PathBuf>,
+    approval_timeout: Option<Duration>,
+    configurator: Option<Arc<dyn SessionConfigurator>>,
 }
 
 impl SessionConfig {
@@ -161,6 +181,12 @@ impl SessionConfig {
         if let Some(clock) = &self.clock {
             builder = builder.clock(clock.clone());
         }
+        if let Some(logger) = &self.logger {
+            builder = builder.logger(logger.clone());
+        }
+        if let Some(observer) = &self.observer {
+            builder = builder.observer(observer.clone());
+        }
         if let Some(max) = self.max_concurrency {
             builder = builder.max_concurrency(max);
         }
@@ -176,11 +202,20 @@ impl SessionConfig {
         if let Some(allow) = self.allow_downgrade {
             builder = builder.allow_downgrade(allow);
         }
+        if let Some(allow) = self.allow_insecure_transport {
+            builder = builder.allow_insecure_transport(allow);
+        }
+        if let Some(rollback) = self.auto_rollback {
+            builder = builder.auto_rollback(rollback);
+        }
         if let Some(strip) = self.strip_quarantine {
             builder = builder.strip_quarantine(strip);
         }
         if let Some(dir) = &self.work_dir {
             builder = builder.work_dir(dir.clone());
+        }
+        if let Some(configurator) = &self.configurator {
+            builder = configurator.configure(builder);
         }
 
         builder.build().map_err(Into::into)
@@ -195,10 +230,10 @@ struct ConfigSessionFactory {
 
 impl SessionFactory for ConfigSessionFactory {
     fn build(&self, cancel: CancellationToken) -> Result<Session> {
-        let broker: Arc<dyn ApprovalBroker> = Arc::new(GatewayApprovalBroker::with_cancel(
-            self.gateway.clone(),
-            cancel.clone(),
-        ));
+        let broker: Arc<dyn ApprovalBroker> = Arc::new(
+            GatewayApprovalBroker::with_cancel(self.gateway.clone(), cancel.clone())
+                .with_timeout(self.config.approval_timeout),
+        );
         self.config.build(cancel, broker, self.sink.clone())
     }
 }
@@ -227,8 +262,12 @@ impl<R: Runtime> Default for LarderBuilder<R> {
 
 impl<R: Runtime> LarderBuilder<R> {
     pub fn new() -> Self {
+        let config = SessionConfig {
+            approval_timeout: Some(DEFAULT_APPROVAL_TIMEOUT),
+            ..SessionConfig::default()
+        };
         Self {
-            config: SessionConfig::default(),
+            config,
             catalog: Vec::new(),
             strategies: HashMap::new(),
             gateway: None,
@@ -257,6 +296,33 @@ impl<R: Runtime> LarderBuilder<R> {
     /// Overrides the WebView approval bridge (for example, with a native dialog).
     pub fn approval_gateway(mut self, gateway: Arc<dyn ApprovalGateway>) -> Self {
         self.gateway = Some(gateway);
+        self
+    }
+
+    /// How long an approval request waits for an answer before it is rejected.
+    ///
+    /// Defaults to [`DEFAULT_APPROVAL_TIMEOUT`]. A dropped or unavailable UI
+    /// also rejects immediately (fail closed).
+    pub fn approval_timeout(mut self, timeout: Duration) -> Self {
+        self.config.approval_timeout = Some(timeout);
+        self
+    }
+
+    /// Disables the approval timeout and waits for an answer indefinitely.
+    ///
+    /// Prefer the default timeout for unattended or headless UIs; a dropped UI
+    /// still fails closed even without a timeout.
+    pub fn disable_approval_timeout(mut self) -> Self {
+        self.config.approval_timeout = None;
+        self
+    }
+
+    /// Customizes larder's [`SessionBuilder`] after the plugin's own options.
+    ///
+    /// Use this for larder features the plugin does not expose directly. It
+    /// runs on every session build, including the rebuild after `cancel`.
+    pub fn session_configurator(mut self, configurator: Arc<dyn SessionConfigurator>) -> Self {
+        self.config.configurator = Some(configurator);
         self
     }
 
@@ -345,6 +411,18 @@ impl<R: Runtime> LarderBuilder<R> {
         self
     }
 
+    /// Receives larder's structured diagnostic logs.
+    pub fn logger(mut self, logger: Arc<dyn Logger>) -> Self {
+        self.config.logger = Some(logger);
+        self
+    }
+
+    /// Receives larder's structured observations for metrics or tracing.
+    pub fn observer(mut self, observer: Arc<dyn Observer>) -> Self {
+        self.config.observer = Some(observer);
+        self
+    }
+
     pub fn max_concurrency(mut self, max: usize) -> Self {
         self.config.max_concurrency = Some(max);
         self
@@ -367,6 +445,23 @@ impl<R: Runtime> LarderBuilder<R> {
 
     pub fn allow_downgrade(mut self, allow: bool) -> Self {
         self.config.allow_downgrade = Some(allow);
+        self
+    }
+
+    /// Allows artifact sources that are not HTTPS, such as a local demo server.
+    ///
+    /// Sources must use HTTPS by default.
+    pub fn allow_insecure_transport(mut self, allow: bool) -> Self {
+        self.config.allow_insecure_transport = Some(allow);
+        self
+    }
+
+    /// Rolls back files automatically when an install fails.
+    ///
+    /// Disabled by default: a failed install leaves a journal that the host can
+    /// resume, roll back, or abandon through the recovery commands.
+    pub fn auto_rollback(mut self, rollback: bool) -> Self {
+        self.config.auto_rollback = Some(rollback);
         self
     }
 
@@ -393,17 +488,19 @@ impl<R: Runtime> LarderBuilder<R> {
                 commands::list_catalog,
                 commands::list_installed,
                 commands::install,
+                commands::install_many,
                 commands::upgrade,
                 commands::uninstall,
                 commands::respond_approval,
                 commands::resume_elevation,
+                commands::resume_upgrade_elevation,
                 commands::resume_uninstall_elevation,
                 commands::recovery_status,
                 commands::recover,
                 commands::cancel,
             ])
             .setup(move |app, _api| {
-                let pending: ApprovalSenders = Arc::new(Mutex::new(HashMap::new()));
+                let pending = ApprovalSenders::default();
                 let gateway = gateway.unwrap_or_else(|| {
                     Arc::new(desktop::TauriApprovalGateway {
                         app: app.clone(),
@@ -450,6 +547,17 @@ impl<R: Runtime> LarderBuilder<R> {
                 app.manage(Larder::new(app.clone(), Arc::new(runtime)));
                 Ok(())
             })
+            .on_event(|app, event| {
+                if let tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Destroyed,
+                    ..
+                } = event
+                    && let Some(larder) = app.try_state::<Larder<R>>()
+                {
+                    larder.reject_window_approvals(label);
+                }
+            })
             .build()
     }
 }
@@ -457,8 +565,59 @@ impl<R: Runtime> LarderBuilder<R> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
 
-    use super::default_state_dirs;
+    use async_trait::async_trait;
+    use larder::{
+        ApprovalBroker, ApprovalDecision, ApprovalRequest, CancellationToken, Event, EventSink,
+        Manifest, SessionBuilder,
+    };
+    use larder_testkit::{FakeFetcher, RecordingInstaller};
+
+    use super::{
+        DEFAULT_APPROVAL_TIMEOUT, LarderBuilder, SessionConfig, SessionConfigurator,
+        default_state_dirs,
+    };
+
+    const HTTP_ARCHIVE_MANIFEST: &str = r#"
+schema_version = 1
+
+[[software]]
+id = "demo-app"
+name = "Demo App"
+version = "1.0.0"
+default_scope = "private"
+
+[[software.artifacts]]
+id = "app"
+source = { url = "http://example.com/app.zip" }
+verify = { sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" }
+installer = { kind = "archive.zip" }
+"#;
+
+    struct ApproveAll;
+
+    #[async_trait]
+    impl ApprovalBroker for ApproveAll {
+        async fn request(&self, _request: ApprovalRequest) -> ApprovalDecision {
+            ApprovalDecision::Approve
+        }
+    }
+
+    struct DiscardEvents;
+
+    impl EventSink for DiscardEvents {
+        fn emit(&self, _event: Event) {}
+    }
+
+    struct ForceInsecureTransport;
+
+    impl SessionConfigurator for ForceInsecureTransport {
+        fn configure(&self, builder: SessionBuilder) -> SessionBuilder {
+            builder.allow_insecure_transport(true)
+        }
+    }
 
     #[test]
     fn default_state_dirs_live_under_the_app_data_dir() {
@@ -468,5 +627,96 @@ mod tests {
 
         assert_eq!(receipts, base.join("larder").join("receipts"));
         assert_eq!(work, base.join("larder").join("work"));
+    }
+
+    #[test]
+    fn new_session_options_reach_the_config() {
+        let builder = LarderBuilder::<tauri::Wry>::new()
+            .allow_insecure_transport(true)
+            .auto_rollback(true);
+
+        assert_eq!(builder.config.allow_insecure_transport, Some(true));
+        assert_eq!(builder.config.auto_rollback, Some(true));
+    }
+
+    struct RecordingLogger;
+
+    impl larder::Logger for RecordingLogger {
+        fn log(&self, _record: larder::LogRecord<'_>) {}
+    }
+
+    struct RecordingObserver;
+
+    impl larder::Observer for RecordingObserver {
+        fn observe(&self, _observation: larder::Observation<'_>) {}
+    }
+
+    #[tokio::test]
+    async fn session_configurator_runs_after_plugin_options() {
+        let root = tempfile::tempdir().expect("root");
+        let work = tempfile::tempdir().expect("work");
+        let config = SessionConfig {
+            fetcher: Some(Arc::new(FakeFetcher::new(b"hello"))),
+            installers: vec![
+                Arc::new(RecordingInstaller::new("archive.zip")) as Arc<dyn larder::Installer>
+            ],
+            work_dir: Some(work.path().to_path_buf()),
+            allow_insecure_transport: Some(false),
+            configurator: Some(Arc::new(ForceInsecureTransport)),
+            ..SessionConfig::default()
+        };
+
+        let session = config
+            .build(
+                CancellationToken::new(),
+                Arc::new(ApproveAll),
+                Arc::new(DiscardEvents),
+            )
+            .expect("session");
+
+        let plan = Manifest::from_toml(HTTP_ARCHIVE_MANIFEST)
+            .expect("manifest")
+            .plan("demo-app")
+            .expect("software")
+            .private_root(root.path());
+
+        let outcome = session
+            .install(plan)
+            .await
+            .expect("the configurator must re-enable http sources");
+
+        assert_eq!(outcome.installed, ["app"]);
+    }
+
+    #[test]
+    fn approval_timeout_is_configurable() {
+        let builder = LarderBuilder::<tauri::Wry>::new();
+        assert_eq!(
+            builder.config.approval_timeout,
+            Some(DEFAULT_APPROVAL_TIMEOUT)
+        );
+
+        let builder = builder.approval_timeout(Duration::from_secs(1));
+        assert_eq!(
+            builder.config.approval_timeout,
+            Some(Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn approval_timeout_can_be_disabled() {
+        let builder = LarderBuilder::<tauri::Wry>::new().disable_approval_timeout();
+
+        assert_eq!(builder.config.approval_timeout, None);
+    }
+
+    #[test]
+    fn telemetry_sinks_reach_the_config() {
+        let builder = LarderBuilder::<tauri::Wry>::new()
+            .logger(Arc::new(RecordingLogger))
+            .observer(Arc::new(RecordingObserver));
+
+        assert!(builder.config.logger.is_some());
+        assert!(builder.config.observer.is_some());
     }
 }

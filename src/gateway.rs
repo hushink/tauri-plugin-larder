@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use larder::{ApprovalBroker, ApprovalDecision, ApprovalRequest, CancellationToken};
@@ -21,6 +22,7 @@ pub trait ApprovalGateway: Send + Sync {
 pub struct GatewayApprovalBroker {
     gateway: Arc<dyn ApprovalGateway>,
     cancel: Option<CancellationToken>,
+    timeout: Option<Duration>,
 }
 
 impl GatewayApprovalBroker {
@@ -28,6 +30,7 @@ impl GatewayApprovalBroker {
         Self {
             gateway,
             cancel: None,
+            timeout: None,
         }
     }
 
@@ -39,7 +42,16 @@ impl GatewayApprovalBroker {
         Self {
             gateway,
             cancel: Some(cancel),
+            timeout: None,
         }
+    }
+
+    /// Rejects requests that receive no answer within `timeout`.
+    ///
+    /// Approval is fail-closed, so a timeout always rejects.
+    pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     fn cancelled(&self) -> bool {
@@ -56,7 +68,12 @@ impl ApprovalBroker for GatewayApprovalBroker {
             return ApprovalDecision::Reject;
         }
 
-        let approved = self.gateway.approve(&request).await;
+        let approved = match self.timeout {
+            Some(timeout) => tokio::time::timeout(timeout, self.gateway.approve(&request))
+                .await
+                .unwrap_or_default(),
+            None => self.gateway.approve(&request).await,
+        };
 
         if self.cancelled() {
             return ApprovalDecision::Reject;

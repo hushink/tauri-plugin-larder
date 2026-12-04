@@ -63,6 +63,7 @@ async fn shaul_downloads_over_http_and_the_archive_installer_installs() {
         .installer(Arc::new(ArchiveZipInstaller::new()))
         .receipt_store(Arc::new(JsonReceiptStore::new(receipts.path())))
         .work_dir(work.path())
+        .allow_insecure_transport(true)
         .build()
         .expect("session");
 

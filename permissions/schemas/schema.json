@@ -319,6 +319,18 @@
           "markdownDescription": "Denies the install command without any pre-configured scope."
         },
         {
+          "description": "Enables the install_many command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-install-many",
+          "markdownDescription": "Enables the install_many command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the install_many command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-install-many",
+          "markdownDescription": "Denies the install_many command without any pre-configured scope."
+        },
+        {
           "description": "Enables the list_catalog command without any pre-configured scope.",
           "type": "string",
           "const": "allow-list-catalog",
@@ -403,6 +415,18 @@
           "markdownDescription": "Denies the resume_uninstall_elevation command without any pre-configured scope."
         },
         {
+          "description": "Enables the resume_upgrade_elevation command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resume-upgrade-elevation",
+          "markdownDescription": "Enables the resume_upgrade_elevation command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resume_upgrade_elevation command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resume-upgrade-elevation",
+          "markdownDescription": "Denies the resume_upgrade_elevation command without any pre-configured scope."
+        },
+        {
           "description": "Enables the uninstall command without any pre-configured scope.",
           "type": "string",
           "const": "allow-uninstall",
@@ -427,10 +451,10 @@
           "markdownDescription": "Denies the upgrade command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`",
+          "description": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-install-many`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`"
+          "markdownDescription": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-install-many`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`"
         }
       ]
     }

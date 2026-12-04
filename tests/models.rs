@@ -1,64 +1,12 @@
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
 
 use tauri_plugin_larder::larder::{
-    ApprovalRequest, ElevationAction, ElevationEnvelope, ElevationPlan, Event, EventSeverity,
-    Phase, Progress, RECEIPT_SCHEMA_VERSION, Receipt, RiskItem, RiskKind, Scope,
+    ElevationAction, ElevationEnvelope, ElevationPlan, RECEIPT_SCHEMA_VERSION, Receipt, Scope,
 };
-use tauri_plugin_larder::{ApprovalRequestDto, EnvelopeDto, Error, EventDto, InstalledItemDto};
-
-#[test]
-fn event_dto_maps_phase_severity_and_progress() {
-    let event = Event {
-        seq: 3,
-        timestamp: SystemTime::UNIX_EPOCH + Duration::from_millis(1_234),
-        phase: Phase::Fetching,
-        severity: EventSeverity::Warning,
-        software_id: "demo-app".to_owned(),
-        artifact_id: Some("app".to_owned()),
-        message: Some("slow mirror".to_owned()),
-        progress: Some(Progress {
-            downloaded_bytes: 5,
-            total_bytes: Some(10),
-        }),
-    };
-
-    let dto = EventDto::from(&event);
-
-    assert_eq!(dto.seq, 3);
-    assert_eq!(dto.timestamp_ms, 1_234);
-    assert_eq!(dto.phase, "fetching");
-    assert_eq!(dto.severity, "warning");
-    assert_eq!(dto.software_id, "demo-app");
-    assert_eq!(dto.artifact_id.as_deref(), Some("app"));
-    assert_eq!(dto.message.as_deref(), Some("slow mirror"));
-    let progress = dto.progress.expect("progress");
-    assert_eq!(progress.downloaded_bytes, 5);
-    assert_eq!(progress.total_bytes, Some(10));
-}
-
-#[test]
-fn approval_request_dto_maps_risks() {
-    let request = ApprovalRequest {
-        id: 7,
-        install_id: Some("install-1".to_owned()),
-        software_id: "demo-app".to_owned(),
-        summary: "Install Demo App 1.0.0".to_owned(),
-        risks: vec![RiskItem {
-            kind: RiskKind::Elevation,
-            detail: "artifact `app` uses `macos.pkg`".to_owned(),
-        }],
-    };
-
-    let dto = ApprovalRequestDto::from(&request);
-
-    assert_eq!(dto.id, 7);
-    assert_eq!(dto.install_id.as_deref(), Some("install-1"));
-    assert_eq!(dto.software_id, "demo-app");
-    assert_eq!(dto.risks.len(), 1);
-    assert_eq!(dto.risks[0].kind, "elevation");
-    assert_eq!(dto.risks[0].detail, "artifact `app` uses `macos.pkg`");
-}
+use tauri_plugin_larder::{
+    EnvelopeDto, Error, InstallReply, InstalledItemDto, RecoveryAction, RecoveryReply,
+    UninstallReply,
+};
 
 #[test]
 fn envelope_dto_never_exposes_write_file_contents() {
@@ -70,7 +18,9 @@ fn envelope_dto_never_exposes_write_file_contents() {
         "nonce",
         u64::MAX,
     )
-    .expect("envelope");
+    .expect("envelope")
+    .with_mac(b"test-mac-key")
+    .expect("mac");
 
     let dto = EnvelopeDto::from(&envelope);
     let json = serde_json::to_string(&dto).expect("serialize");
@@ -78,6 +28,10 @@ fn envelope_dto_never_exposes_write_file_contents() {
     assert!(
         !json.contains("secret-token"),
         "file contents must never reach the WebView: {json}"
+    );
+    assert!(
+        !json.contains("\"mac\""),
+        "the envelope MAC must stay with the Rust host: {json}"
     );
     assert!(json.contains("\"action\":\"write-file\""), "{json}");
     assert!(json.contains("larder-secret.txt"), "{json}");
@@ -112,13 +66,123 @@ fn installed_item_dto_maps_receipt_fields() {
 }
 
 #[test]
-fn errors_serialize_as_display_strings() {
+fn replies_serialize_struct_variant_fields_as_camel_case() {
+    let envelope = EnvelopeDto::from(
+        &ElevationEnvelope::new(
+            ElevationPlan::new(vec![ElevationAction::CreateDir {
+                path: PathBuf::from("/tmp/larder"),
+            }]),
+            "nonce",
+            u64::MAX,
+        )
+        .expect("envelope"),
+    );
+
+    let install = InstallReply::AwaitingElevation {
+        install_id: "install-1".to_owned(),
+        software_id: "demo-app".to_owned(),
+        envelope: envelope.clone(),
+    };
+    let value = serde_json::to_value(&install).expect("serialize");
+    assert_eq!(value["state"], "awaitingElevation");
+    assert_eq!(value["installId"], "install-1");
+    assert_eq!(value["softwareId"], "demo-app");
+    assert!(value.get("install_id").is_none(), "{value}");
+
+    let uninstall = UninstallReply::AwaitingElevation {
+        install_id: "install-1".to_owned(),
+        envelope: envelope.clone(),
+    };
+    let value = serde_json::to_value(&uninstall).expect("serialize");
+    assert_eq!(value["installId"], "install-1");
+    assert!(value.get("install_id").is_none(), "{value}");
+
+    let recovery = RecoveryReply::AwaitingElevation {
+        install_id: "install-1".to_owned(),
+        software_id: "demo-app".to_owned(),
+        envelope,
+    };
+    let value = serde_json::to_value(&recovery).expect("serialize");
+    assert_eq!(value["installId"], "install-1");
+    assert_eq!(value["softwareId"], "demo-app");
+    assert!(value.get("install_id").is_none(), "{value}");
+}
+
+#[test]
+fn errors_serialize_with_a_stable_code_and_message() {
     let error = Error::UnknownSoftware("missing".to_owned());
 
-    let json = serde_json::to_string(&error).expect("serialize");
+    let value = serde_json::to_value(&error).expect("serialize");
+
+    assert_eq!(value["code"], "unknownSoftware");
+    assert_eq!(
+        value["message"],
+        "unknown software `missing`; register it with LarderBuilder::catalog"
+    );
+}
+
+#[test]
+fn plugin_errors_have_stable_codes() {
+    let cases = [
+        (
+            Error::UnknownSoftware("missing".to_owned()),
+            "unknownSoftware",
+        ),
+        (Error::UnknownApproval(7), "unknownApproval"),
+        (
+            Error::MissingHandoff("install-1".to_owned()),
+            "missingHandoff",
+        ),
+        (Error::MissingSoftwareId, "missingSoftwareId"),
+    ];
+
+    for (error, expected) in cases {
+        let value = serde_json::to_value(&error).expect("serialize");
+        assert_eq!(value["code"], expected, "unexpected code for {error}");
+    }
+}
+
+#[test]
+fn recovery_actions_deserialize_from_known_values_only() {
+    assert_eq!(
+        serde_json::from_str::<RecoveryAction>("\"abandon\"").expect("abandon"),
+        RecoveryAction::Abandon
+    );
+    assert_eq!(
+        serde_json::from_str::<RecoveryAction>("\"rollback\"").expect("rollback"),
+        RecoveryAction::Rollback
+    );
+    assert_eq!(
+        serde_json::from_str::<RecoveryAction>("\"resume\"").expect("resume"),
+        RecoveryAction::Resume
+    );
+    assert!(serde_json::from_str::<RecoveryAction>("\"restart\"").is_err());
+}
+
+#[test]
+fn larder_cancellation_maps_to_a_stable_code() {
+    let error = Error::Larder(tauri_plugin_larder::larder::Error::Cancelled);
+
+    let value = serde_json::to_value(&error).expect("serialize");
+
+    assert_eq!(value["code"], "cancelled");
+}
+
+#[test]
+fn larder_source_and_fetch_errors_have_stable_codes() {
+    let source = Error::Larder(tauri_plugin_larder::larder::Error::Source(
+        "insecure transport".to_owned(),
+    ));
+    let fetch = Error::Larder(tauri_plugin_larder::larder::Error::Fetch(
+        "mirror unavailable".to_owned(),
+    ));
 
     assert_eq!(
-        json,
-        "\"unknown software `missing`; register it with LarderBuilder::catalog\""
+        serde_json::to_value(&source).expect("serialize")["code"],
+        "source"
+    );
+    assert_eq!(
+        serde_json::to_value(&fetch).expect("serialize")["code"],
+        "fetch"
     );
 }

@@ -4,6 +4,9 @@
   import {
     cancel,
     install,
+    installMany,
+    larderErrorCode,
+    larderErrorMessage,
     listCatalog,
     listInstalled,
     onApprovalRequest,
@@ -15,6 +18,15 @@
     uninstall,
     upgrade,
   } from 'tauri-plugin-larder'
+
+  /** Localized approval labels; larder sends stable codes, not UI strings. */
+  const APPROVAL_SUMMARY = {
+    install: '安装',
+    uninstall: '卸载',
+    persist_environment: '持久化环境变量',
+    rollback_recovery: '回滚未完成安装',
+    user_data_delete: '删除用户数据',
+  }
 
   /** Display metadata owned by the host UI; the plugin never sends this. */
   const META = {
@@ -99,7 +111,7 @@
             )
           }
         } else if (event.phase === 'warning' && event.message) {
-          push(`warning: ${event.message}`)
+          push(`warning${event.code ? ` [${event.code}]` : ''}: ${event.message}`)
         } else if (event.phase === 'cancelled') {
           const row = rowFor(event.softwareId)
           if (row && row.status === 'downloading') {
@@ -154,14 +166,65 @@
         push(`install suspended for elevation: ${reply.installId}`)
       }
     } catch (error) {
-      if (String(error).toLowerCase().includes('cancelled')) {
+      if (larderErrorCode(error) === 'cancelled') {
         row.status = row.receiptId ? 'ready' : 'notInstalled'
         row.percent = row.receiptId ? 100 : 0
         push('install cancelled')
       } else {
         row.status = 'error'
-        push(`install failed: ${error}`)
+        push(`install failed: ${larderErrorMessage(error)}`)
       }
+    }
+  }
+
+  async function runBatchInstall() {
+    const targets = rows.filter(
+      (row) => row.key !== 'elevated-demo' && row.status === 'notInstalled',
+    )
+    if (targets.length === 0) {
+      push('no uninstalled components to batch install')
+      return
+    }
+    for (const row of targets) {
+      row.status = 'downloading'
+      row.percent = 0
+    }
+    try {
+      const items = await installMany(targets.map((row) => row.key))
+      for (const item of items) {
+        const row = rowFor(item.softwareId)
+        if (!row) {
+          continue
+        }
+        if (item.state === 'done') {
+          row.status = 'ready'
+          row.receiptId = item.outcome.receiptId
+          row.installedVersion = row.item.version
+          row.percent = 100
+          push(`batch installed ${row.item.name}`)
+        } else if (item.state === 'awaitingElevation') {
+          row.status = 'awaitingElevation'
+          row.elevation = {
+            kind: 'install',
+            installId: item.installId,
+            softwareId: item.softwareId,
+            envelope: item.envelope,
+          }
+          pendingElevation = row.elevation
+          push(`batch item suspended for elevation: ${item.installId}`)
+        } else {
+          row.status = 'error'
+          push(`batch item failed for ${row.item.name}: ${larderErrorMessage(item.error)}`)
+        }
+      }
+    } catch (error) {
+      for (const row of targets) {
+        if (row.status === 'downloading') {
+          row.status = row.receiptId ? 'ready' : 'notInstalled'
+          row.percent = row.receiptId ? 100 : 0
+        }
+      }
+      push(`batch install failed: ${larderErrorMessage(error)}`)
     }
   }
 
@@ -170,6 +233,18 @@
     row.percent = 0
     try {
       const reply = await upgrade(row.key)
+      if (reply.state === 'awaitingElevation') {
+        row.status = 'awaitingElevation'
+        row.elevation = {
+          kind: 'upgrade',
+          installId: reply.installId,
+          softwareId: reply.softwareId,
+          envelope: reply.envelope,
+        }
+        pendingElevation = row.elevation
+        push(`upgrade suspended for elevation: ${reply.installId}`)
+        return
+      }
       row.status = 'ready'
       row.receiptId = reply.outcome.receiptId ?? row.receiptId
       row.installedVersion = row.item.version
@@ -182,14 +257,14 @@
           : `upgraded ${row.item.name}`,
       )
     } catch (error) {
-      if (String(error).toLowerCase().includes('cancelled')) {
+      if (larderErrorCode(error) === 'cancelled') {
         row.status = 'ready'
         row.percent = 100
         push('upgrade cancelled')
       } else {
         row.status = 'ready'
         row.percent = 100
-        push(`upgrade failed: ${error}`)
+        push(`upgrade failed: ${larderErrorMessage(error)}`)
       }
     }
   }
@@ -210,10 +285,10 @@
         push(`uninstall suspended for elevation: ${reply.installId}`)
       }
     } catch (error) {
-      if (String(error).toLowerCase().includes('cancelled')) {
+      if (larderErrorCode(error) === 'cancelled') {
         push('uninstall cancelled')
       } else {
-        push(`uninstall failed: ${error}`)
+        push(`uninstall failed: ${larderErrorMessage(error)}`)
       }
     }
   }
@@ -224,7 +299,7 @@
       approvals = approvals.filter((item) => item.id !== request.id)
       push(`${approve ? 'approved' : 'rejected'} request ${request.id}`)
     } catch (error) {
-      push(`approval failed: ${error}`)
+      push(`approval failed: ${larderErrorMessage(error)}`)
     }
   }
 
@@ -245,7 +320,7 @@
         push(`resume suspended for elevation: ${reply.installId}`)
       }
     } catch (error) {
-      push(`resume failed: ${error}`)
+      push(`resume failed: ${larderErrorMessage(error)}`)
     }
   }
 
@@ -265,7 +340,7 @@
         )
       }
     } catch (error) {
-      push(`rollback failed: ${error}`)
+      push(`rollback failed: ${larderErrorMessage(error)}`)
     }
   }
 
@@ -275,7 +350,7 @@
       recoveries = recoveries.filter((item) => item.installId !== installId)
       push(`abandoned recovery ${installId}`)
     } catch (error) {
-      push(`recovery failed: ${error}`)
+      push(`recovery failed: ${larderErrorMessage(error)}`)
     }
   }
 
@@ -293,7 +368,7 @@
       }
       push('cancellation requested')
     } catch (error) {
-      push(`cancel failed: ${error}`)
+      push(`cancel failed: ${larderErrorMessage(error)}`)
     }
   }
 
@@ -310,7 +385,7 @@
       }
       push('simulated a new release; installed rows can now upgrade')
     } catch (error) {
-      push(`simulate failed: ${error}`)
+      push(`simulate failed: ${larderErrorMessage(error)}`)
     }
   }
 
@@ -330,8 +405,44 @@
       return
     }
     try {
-      const outcome = await invoke('elevate_install', { installId: elevation.installId })
       const row = elevation.softwareId ? rowFor(elevation.softwareId) : null
+      if (elevation.kind === 'upgrade') {
+        const reply = await invoke('elevate_upgrade', { installId: elevation.installId })
+        if (reply.state === 'awaitingElevation') {
+          const next = {
+            kind: 'upgrade',
+            installId: reply.installId,
+            softwareId: reply.softwareId,
+            envelope: reply.envelope,
+          }
+          if (row) {
+            row.status = 'awaitingElevation'
+            row.elevation = next
+          }
+          pendingElevation = next
+          push(`upgrade still awaiting elevation: ${reply.installId}`)
+          return
+        }
+        if (row) {
+          row.status = 'ready'
+          row.receiptId = reply.outcome.receiptId
+          row.installedVersion = row.item.version
+          row.percent = 100
+          row.elevation = null
+        }
+        pendingElevation = null
+        push(`elevated upgrade finished for ${elevation.installId}`)
+        if (reply.previous) {
+          push(
+            reply.previous.removed
+              ? `retired previous version ${reply.previous.version}`
+              : `previous version ${reply.previous.version} kept: ${reply.previous.error ?? 'unknown reason'}`,
+          )
+        }
+        return
+      }
+
+      const outcome = await invoke('elevate_install', { installId: elevation.installId })
       if (row) {
         row.status = 'ready'
         row.receiptId = outcome.receiptId
@@ -343,7 +454,7 @@
       push(`elevation helper finished for ${elevation.installId}`)
       push('check C:\\Program Files\\LarderDemo\\elevated.txt')
     } catch (error) {
-      push(`elevation failed: ${error}`)
+      push(`elevation failed: ${larderErrorMessage(error)}`)
     }
   }
 
@@ -352,7 +463,7 @@
       await invoke('cleanup_elevated_demo')
       push('elevated demo artifacts cleaned')
     } catch (error) {
-      push(`cleanup failed: ${error}`)
+      push(`cleanup failed: ${larderErrorMessage(error)}`)
     }
   }
 </script>
@@ -361,6 +472,9 @@
   <header class="bar">
     <h1><span class="slash">//</span> 组件与模型 <span class="en">COMPONENTS</span></h1>
     <div class="bar-actions">
+      <button class="ghost" disabled={pending > 0} onclick={runBatchInstall}>
+        批量安装未安装项
+      </button>
       <button class="ghost" disabled={pending > 0} onclick={simulateRelease}>
         模拟发布新版本
       </button>
@@ -497,7 +611,10 @@
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="approval-title">
         <div class="modal-head">
           <div>
-            <div class="modal-kicker">APPROVAL REQUIRED</div>
+            <div class="modal-kicker">
+              APPROVAL REQUIRED · {APPROVAL_SUMMARY[currentApproval.summaryCode] ??
+                currentApproval.summaryCode}
+            </div>
             <h2 id="approval-title">{currentApproval.summary}</h2>
           </div>
           <span class="mono dim">{approvals.length} pending</span>

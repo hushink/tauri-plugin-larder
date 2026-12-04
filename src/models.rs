@@ -6,9 +6,14 @@ use larder::{
     InstallPlan, InstalledPaths, Journal, JournalPhase, Outcome, Phase, PreviousVersion,
     ProcessUsage, Progress, Receipt, RollbackReport, Scope, UninstallOutcome, UpgradeOutcome,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// One artifact summary inside a catalog entry.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "ArtifactSummary")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactSummaryDto {
@@ -19,6 +24,8 @@ pub struct ArtifactSummaryDto {
 }
 
 /// One software entry the plugin can install.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts", rename = "CatalogItem"))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogItemDto {
@@ -51,6 +58,11 @@ impl From<&InstallPlan> for CatalogItemDto {
 }
 
 /// One active install recorded by the receipt store.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "InstalledItem")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledItemDto {
@@ -76,6 +88,8 @@ impl From<&Receipt> for InstalledItemDto {
 }
 
 /// A download progress update.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts", rename = "Progress"))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressDto {
@@ -84,6 +98,8 @@ pub struct ProgressDto {
 }
 
 /// A phase/progress event forwarded to the WebView.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts", rename = "LarderEvent"))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventDto {
@@ -92,7 +108,10 @@ pub struct EventDto {
     pub phase: &'static str,
     pub severity: &'static str,
     pub software_id: String,
+    pub install_id: Option<String>,
     pub artifact_id: Option<String>,
+    /// A stable, locale-independent message code; localize from this.
+    pub code: Option<&'static str>,
     pub message: Option<String>,
     pub progress: Option<ProgressDto>,
 }
@@ -109,7 +128,9 @@ impl From<&Event> for EventDto {
             phase: phase_name(event.phase),
             severity: severity_name(event.severity),
             software_id: event.software_id.clone(),
+            install_id: event.install_id.clone(),
             artifact_id: event.artifact_id.clone(),
+            code: event.code,
             message: event.message.clone(),
             progress: event.progress.as_ref().map(ProgressDto::from),
         }
@@ -126,6 +147,8 @@ impl From<&Progress> for ProgressDto {
 }
 
 /// One risk item shown in an approval request.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts", rename = "RiskItem"))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RiskItemDto {
@@ -134,12 +157,19 @@ pub struct RiskItemDto {
 }
 
 /// An approval request forwarded to the WebView.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "ApprovalRequest")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalRequestDto {
     pub id: u64,
     pub install_id: Option<String>,
     pub software_id: String,
+    /// A stable, locale-independent summary code; localize from this.
+    pub summary_code: &'static str,
     pub summary: String,
     pub risks: Vec<RiskItemDto>,
 }
@@ -150,6 +180,7 @@ impl From<&ApprovalRequest> for ApprovalRequestDto {
             id: request.id,
             install_id: request.install_id.clone(),
             software_id: request.software_id.clone(),
+            summary_code: request.summary_code,
             summary: request.summary.clone(),
             risks: request
                 .risks
@@ -166,6 +197,11 @@ impl From<&ApprovalRequest> for ApprovalRequestDto {
 /// One action inside an approved elevation envelope.
 ///
 /// File contents are never forwarded to the WebView; only the target path.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "EnvelopeAction")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum ActionDto {
@@ -205,6 +241,14 @@ impl From<&ElevationAction> for ActionDto {
 }
 
 /// A serializable view of an elevation envelope.
+///
+/// The WebView never receives `WriteFile` contents or the envelope MAC; the
+/// Rust host reads the full envelope with `Larder::pending_elevation`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "ElevationEnvelope")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvelopeDto {
@@ -212,7 +256,6 @@ pub struct EnvelopeDto {
     pub nonce: String,
     pub expires_at_unix: u64,
     pub actions: Vec<ActionDto>,
-    pub mac: Option<Vec<u8>>,
 }
 
 impl From<&ElevationEnvelope> for EnvelopeDto {
@@ -222,12 +265,16 @@ impl From<&ElevationEnvelope> for EnvelopeDto {
             nonce: envelope.nonce.clone(),
             expires_at_unix: envelope.expires_at_unix,
             actions: envelope.plan.actions.iter().map(ActionDto::from).collect(),
-            mac: envelope.mac.clone(),
         }
     }
 }
 
 /// Environment additions produced by an install.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "EnvironmentInfo")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentDto {
@@ -249,6 +296,11 @@ impl From<&EnvironmentPlan> for EnvironmentDto {
 }
 
 /// Absolute paths created by an install.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "InstalledPaths")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPathsDto {
@@ -270,6 +322,8 @@ impl From<&InstalledPaths> for InstalledPathsDto {
 }
 
 /// The result of a successful install.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts", rename = "Outcome"))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutcomeDto {
@@ -293,6 +347,8 @@ impl From<Outcome> for OutcomeDto {
 }
 
 /// A process that used an install's files.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts", rename = "ProcessUsage"))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessUsageDto {
@@ -310,6 +366,11 @@ impl From<ProcessUsage> for ProcessUsageDto {
 }
 
 /// The result of an uninstall.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "UninstallOutcome")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UninstallOutcomeDto {
@@ -354,6 +415,11 @@ impl From<UninstallOutcome> for UninstallOutcomeDto {
 }
 
 /// The version an upgrade replaced.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "PreviousVersion")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviousVersionDto {
@@ -380,17 +446,32 @@ impl From<PreviousVersion> for PreviousVersionDto {
     }
 }
 
-/// The result of an upgrade.
+/// The result of an upgrade, which may suspend for elevation.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts"))]
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpgradeReply {
-    pub outcome: OutcomeDto,
-    pub previous: Option<PreviousVersionDto>,
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum UpgradeReply {
+    Done {
+        outcome: OutcomeDto,
+        previous: Option<PreviousVersionDto>,
+    },
+    AwaitingElevation {
+        install_id: String,
+        software_id: String,
+        previous_receipt_id: Option<String>,
+        previous_version: Option<String>,
+        envelope: EnvelopeDto,
+    },
 }
 
 impl From<UpgradeOutcome> for UpgradeReply {
     fn from(outcome: UpgradeOutcome) -> Self {
-        Self {
+        Self::Done {
             outcome: OutcomeDto::from(outcome.outcome),
             previous: outcome.previous.map(PreviousVersionDto::from),
         }
@@ -398,8 +479,14 @@ impl From<UpgradeOutcome> for UpgradeReply {
 }
 
 /// The reply of an `install` command.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts"))]
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum InstallReply {
     Done {
         outcome: OutcomeDto,
@@ -412,8 +499,14 @@ pub enum InstallReply {
 }
 
 /// The reply of an `uninstall` command.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts"))]
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum UninstallReply {
     Done {
         outcome: UninstallOutcomeDto,
@@ -424,7 +517,58 @@ pub enum UninstallReply {
     },
 }
 
+/// The action `recover` applies to an orphan journal.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecoveryAction {
+    Abandon,
+    Rollback,
+    Resume,
+}
+
+/// One per-software result of `install_many`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "BatchInstallItem")
+)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum BatchInstallItem {
+    Done {
+        software_id: String,
+        outcome: OutcomeDto,
+    },
+    AwaitingElevation {
+        software_id: String,
+        install_id: String,
+        envelope: EnvelopeDto,
+    },
+    Failed {
+        software_id: String,
+        error: BatchErrorDto,
+    },
+}
+
+/// A failure for one item of a batch install.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts", rename = "BatchError"))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchErrorDto {
+    pub code: String,
+    pub message: String,
+}
+
 /// One orphan journal reported by `recovery_status`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts", rename = "RecoveryItem"))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryItemDto {
@@ -455,6 +599,11 @@ pub(crate) fn journal_phase_name(phase: JournalPhase) -> &'static str {
 }
 
 /// The outcome of rolling back a crashed install.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "RollbackReport")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RollbackReportDto {
@@ -485,8 +634,14 @@ impl From<RollbackReport> for RollbackReportDto {
 }
 
 /// The reply of a `recover` command.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "bindings.ts"))]
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum RecoveryReply {
     Abandoned,
     RolledBack {
@@ -503,6 +658,11 @@ pub enum RecoveryReply {
 }
 
 /// The payload of the `larder://elevation-required` event.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ts",
+    ts(export_to = "bindings.ts", rename = "ElevationRequired")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElevationRequiredDto {
@@ -525,11 +685,17 @@ pub(crate) fn phase_name(phase: Phase) -> &'static str {
         Phase::Preflight => "preflight",
         Phase::Fetching => "fetching",
         Phase::Verifying => "verifying",
+        Phase::Staging => "staging",
         Phase::AwaitingApproval => "awaitingApproval",
         Phase::AwaitingElevation => "awaitingElevation",
         Phase::Warning => "warning",
         Phase::Installing => "installing",
+        Phase::VerifyInstall => "verifyInstall",
+        Phase::Committing => "committing",
+        Phase::Cleanup => "cleanup",
+        Phase::Uninstalling => "uninstalling",
         Phase::Done => "done",
+        Phase::Failed => "failed",
         Phase::Cancelled => "cancelled",
         Phase::RecoveryRequired => "recoveryRequired",
         _ => "unknown",
@@ -542,5 +708,70 @@ pub(crate) fn severity_name(severity: EventSeverity) -> &'static str {
         EventSeverity::Warning => "warning",
         EventSeverity::Error => "error",
         _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use larder::{EventSeverity, Phase, Progress};
+
+    use super::{ProgressDto, phase_name, severity_name};
+
+    #[test]
+    fn every_install_phase_has_a_stable_dto_name() {
+        let phases = [
+            (Phase::Preflight, "preflight"),
+            (Phase::Fetching, "fetching"),
+            (Phase::Verifying, "verifying"),
+            (Phase::Staging, "staging"),
+            (Phase::AwaitingApproval, "awaitingApproval"),
+            (Phase::AwaitingElevation, "awaitingElevation"),
+            (Phase::Warning, "warning"),
+            (Phase::Installing, "installing"),
+            (Phase::VerifyInstall, "verifyInstall"),
+            (Phase::Committing, "committing"),
+            (Phase::Cleanup, "cleanup"),
+            (Phase::Uninstalling, "uninstalling"),
+            (Phase::Done, "done"),
+            (Phase::Failed, "failed"),
+            (Phase::Cancelled, "cancelled"),
+            (Phase::RecoveryRequired, "recoveryRequired"),
+        ];
+
+        for (phase, expected) in phases {
+            assert_eq!(
+                phase_name(phase),
+                expected,
+                "unexpected DTO name for {phase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_severity_has_a_stable_dto_name() {
+        let severities = [
+            (EventSeverity::Info, "info"),
+            (EventSeverity::Warning, "warning"),
+            (EventSeverity::Error, "error"),
+        ];
+
+        for (severity, expected) in severities {
+            assert_eq!(
+                severity_name(severity),
+                expected,
+                "unexpected DTO name for {severity:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn progress_dto_maps_downloaded_and_total_bytes() {
+        let dto = ProgressDto::from(&Progress {
+            downloaded_bytes: 5,
+            total_bytes: Some(10),
+        });
+
+        assert_eq!(dto.downloaded_bytes, 5);
+        assert_eq!(dto.total_bytes, Some(10));
     }
 }

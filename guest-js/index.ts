@@ -1,6 +1,56 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
+// `bindings.ts` is generated from the Rust DTOs by `cargo test --features ts`
+// (`tests/bindings.rs`). Keep the hand-written types below in sync; the
+// compile-time checks at the bottom of this file fail if they drift.
+import type * as Bindings from './bindings'
+
+/** Stable error codes returned by plugin commands. */
+export type LarderErrorCode =
+  | 'unknownSoftware'
+  | 'unknownApproval'
+  | 'missingHandoff'
+  | 'missingSoftwareId'
+  | 'cancelled'
+  | 'approvalDenied'
+  | 'riskDenied'
+  | 'downgradeDenied'
+  | 'elevation'
+  | 'rebootRequired'
+  | 'alreadyInstalled'
+  | 'rootLocked'
+  | 'recoveryRequired'
+  | 'unsupportedInstaller'
+  | 'verificationFailed'
+  | 'larder'
+
+/** The structured error shape Tauri rejects a command with. */
+export interface LarderError {
+  code: LarderErrorCode | (string & {})
+  message: string
+}
+
+/** Returns the stable code of a rejected command, or `null` for other errors. */
+export function larderErrorCode(error: unknown): string | null {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    return typeof code === 'string' ? code : null
+  }
+  return null
+}
+
+/** Returns the message of a rejected command, or the value as a string. */
+export function larderErrorMessage(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string') {
+      return message
+    }
+  }
+  return String(error)
+}
+
 export interface ArtifactSummary {
   id: string
   kind: string
@@ -30,13 +80,36 @@ export interface Progress {
   totalBytes: number | null
 }
 
+/** Every phase the engine can report; `unknown` covers future additions. */
+export type LarderPhase =
+  | 'preflight'
+  | 'fetching'
+  | 'verifying'
+  | 'staging'
+  | 'awaitingApproval'
+  | 'awaitingElevation'
+  | 'warning'
+  | 'installing'
+  | 'verifyInstall'
+  | 'committing'
+  | 'cleanup'
+  | 'uninstalling'
+  | 'done'
+  | 'failed'
+  | 'cancelled'
+  | 'recoveryRequired'
+  | 'unknown'
+
 export interface LarderEvent {
   seq: number
   timestampMs: number
-  phase: string
+  phase: LarderPhase
   severity: 'info' | 'warning' | 'error'
   softwareId: string
+  installId: string | null
   artifactId: string | null
+  /** Stable, locale-independent message code; localize from this. */
+  code: string | null
   message: string | null
   progress: Progress | null
 }
@@ -50,6 +123,8 @@ export interface ApprovalRequest {
   id: number
   installId: string | null
   softwareId: string
+  /** Stable, locale-independent summary code; localize from this. */
+  summaryCode: string
   summary: string
   risks: RiskItem[]
 }
@@ -64,7 +139,6 @@ export interface ElevationEnvelope {
   nonce: string
   expiresAtUnix: number
   actions: EnvelopeAction[]
-  mac: number[] | null
 }
 
 export interface EnvironmentInfo {
@@ -111,10 +185,16 @@ export interface PreviousVersion {
   processesUsing: ProcessUsage[]
 }
 
-export interface UpgradeReply {
-  outcome: Outcome
-  previous: PreviousVersion | null
-}
+export type UpgradeReply =
+  | { state: 'done'; outcome: Outcome; previous: PreviousVersion | null }
+  | {
+      state: 'awaitingElevation'
+      installId: string
+      softwareId: string
+      previousReceiptId: string | null
+      previousVersion: string | null
+      envelope: ElevationEnvelope
+    }
 
 export type InstallReply =
   | { state: 'done'; outcome: Outcome }
@@ -130,7 +210,7 @@ export type UninstallReply =
   | { state: 'awaitingElevation'; installId: string; envelope: ElevationEnvelope }
 
 export interface ElevationRequired {
-  kind: 'install' | 'uninstall'
+  kind: 'install' | 'upgrade' | 'uninstall'
   installId: string
   softwareId: string | null
   envelope: ElevationEnvelope
@@ -156,9 +236,36 @@ export async function install(softwareId: string): Promise<InstallReply> {
   return invoke<InstallReply>('plugin:larder|install', { softwareId })
 }
 
+/**
+ * Installs several registered software concurrently.
+ *
+ * Results preserve input order. A failed item does not stop the others; an
+ * item that needs elevation is returned as `awaitingElevation` and must be
+ * resumed like a single install.
+ */
+export async function installMany(softwareIds: string[]): Promise<BatchInstallItem[]> {
+  return invoke<BatchInstallItem[]>('plugin:larder|install_many', { softwareIds })
+}
+
 /** Upgrades a registered software with its configured strategy. */
 export async function upgrade(softwareId: string): Promise<UpgradeReply> {
   return invoke<UpgradeReply>('plugin:larder|upgrade', { softwareId })
+}
+
+/**
+ * Continues a suspended upgrade after the host executed its envelope.
+ *
+ * The host must grant `larder:allow-resume-upgrade-elevation`; it is not part
+ * of the default permission set.
+ */
+export async function resumeUpgradeElevation(
+  installId: string,
+  executedActions: number,
+): Promise<UpgradeReply> {
+  return invoke<UpgradeReply>('plugin:larder|resume_upgrade_elevation', {
+    installId,
+    executedActions,
+  })
 }
 
 /** Uninstalls a recorded install by receipt id. */
@@ -219,6 +326,23 @@ export interface RollbackReport {
 }
 
 export type RecoveryAction = 'abandon' | 'rollback' | 'resume'
+
+/** A failure for one item of a batch install. */
+export interface BatchError {
+  code: LarderErrorCode | (string & {})
+  message: string
+}
+
+/** One per-software result of {@link installMany}. */
+export type BatchInstallItem =
+  | { state: 'done'; softwareId: string; outcome: Outcome }
+  | {
+      state: 'awaitingElevation'
+      softwareId: string
+      installId: string
+      envelope: ElevationEnvelope
+    }
+  | { state: 'failed'; softwareId: string; error: BatchError }
 
 export type RecoveryReply =
   | { state: 'abandoned' }
@@ -288,3 +412,72 @@ export function onElevationRequired(
     handler(event.payload),
   )
 }
+
+/**
+ * Compile-time contract check: every hand-written public type must still
+ * cover the generated `bindings.ts` shape, and declare the same field names.
+ * This fails when a Rust DTO gains, loses, or renames a field that the TS
+ * surface missed.
+ */
+type MatchesContract<Local, Generated> = [Local] extends [Generated]
+  ? [keyof Local] extends [keyof Generated]
+    ? [keyof Generated] extends [keyof Local]
+      ? true
+      : never
+    : never
+  : never
+
+const contractChecks: [
+  MatchesContract<ArtifactSummary, Bindings.ArtifactSummary>,
+  MatchesContract<CatalogItem, Bindings.CatalogItem>,
+  MatchesContract<InstalledItem, Bindings.InstalledItem>,
+  MatchesContract<Progress, Bindings.Progress>,
+  MatchesContract<LarderEvent, Bindings.LarderEvent>,
+  MatchesContract<RiskItem, Bindings.RiskItem>,
+  MatchesContract<ApprovalRequest, Bindings.ApprovalRequest>,
+  MatchesContract<EnvelopeAction, Bindings.EnvelopeAction>,
+  MatchesContract<ElevationEnvelope, Bindings.ElevationEnvelope>,
+  MatchesContract<EnvironmentInfo, Bindings.EnvironmentInfo>,
+  MatchesContract<InstalledPaths, Bindings.InstalledPaths>,
+  MatchesContract<Outcome, Bindings.Outcome>,
+  MatchesContract<ProcessUsage, Bindings.ProcessUsage>,
+  MatchesContract<UninstallOutcome, Bindings.UninstallOutcome>,
+  MatchesContract<PreviousVersion, Bindings.PreviousVersion>,
+  MatchesContract<UpgradeReply, Bindings.UpgradeReply>,
+  MatchesContract<InstallReply, Bindings.InstallReply>,
+  MatchesContract<UninstallReply, Bindings.UninstallReply>,
+  MatchesContract<RecoveryAction, Bindings.RecoveryAction>,
+  MatchesContract<BatchError, Bindings.BatchError>,
+  MatchesContract<BatchInstallItem, Bindings.BatchInstallItem>,
+  MatchesContract<RecoveryItem, Bindings.RecoveryItem>,
+  MatchesContract<RollbackReport, Bindings.RollbackReport>,
+  MatchesContract<RecoveryReply, Bindings.RecoveryReply>,
+  MatchesContract<ElevationRequired, Bindings.ElevationRequired>,
+] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+]
+void contractChecks

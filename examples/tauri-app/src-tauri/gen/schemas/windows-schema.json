@@ -2301,10 +2301,10 @@
           "markdownDescription": "Denies the unminimize command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`",
+          "description": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-install-many`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`",
           "type": "string",
           "const": "larder:default",
-          "markdownDescription": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`"
+          "markdownDescription": "Default permissions for the larder installer plugin\n#### This default permission set includes:\n\n- `allow-list-catalog`\n- `allow-list-installed`\n- `allow-install`\n- `allow-install-many`\n- `allow-upgrade`\n- `allow-uninstall`\n- `allow-respond-approval`\n- `allow-recovery-status`\n- `allow-recover`\n- `allow-cancel`"
         },
         {
           "description": "Enables the cancel command without any pre-configured scope.",
@@ -2317,6 +2317,12 @@
           "type": "string",
           "const": "larder:allow-install",
           "markdownDescription": "Enables the install command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the install_many command without any pre-configured scope.",
+          "type": "string",
+          "const": "larder:allow-install-many",
+          "markdownDescription": "Enables the install_many command without any pre-configured scope."
         },
         {
           "description": "Enables the list_catalog command without any pre-configured scope.",
@@ -2361,6 +2367,12 @@
           "markdownDescription": "Enables the resume_uninstall_elevation command without any pre-configured scope."
         },
         {
+          "description": "Enables the resume_upgrade_elevation command without any pre-configured scope.",
+          "type": "string",
+          "const": "larder:allow-resume-upgrade-elevation",
+          "markdownDescription": "Enables the resume_upgrade_elevation command without any pre-configured scope."
+        },
+        {
           "description": "Enables the uninstall command without any pre-configured scope.",
           "type": "string",
           "const": "larder:allow-uninstall",
@@ -2383,6 +2395,12 @@
           "type": "string",
           "const": "larder:deny-install",
           "markdownDescription": "Denies the install command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the install_many command without any pre-configured scope.",
+          "type": "string",
+          "const": "larder:deny-install-many",
+          "markdownDescription": "Denies the install_many command without any pre-configured scope."
         },
         {
           "description": "Denies the list_catalog command without any pre-configured scope.",
@@ -2425,6 +2443,12 @@
           "type": "string",
           "const": "larder:deny-resume-uninstall-elevation",
           "markdownDescription": "Denies the resume_uninstall_elevation command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resume_upgrade_elevation command without any pre-configured scope.",
+          "type": "string",
+          "const": "larder:deny-resume-upgrade-elevation",
+          "markdownDescription": "Denies the resume_upgrade_elevation command without any pre-configured scope."
         },
         {
           "description": "Denies the uninstall command without any pre-configured scope.",

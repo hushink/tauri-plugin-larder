@@ -1,4 +1,4 @@
-use serde::ser::{Serialize, Serializer};
+use serde::ser::{Serialize, SerializeStruct, Serializer};
 
 /// Result alias used by the plugin commands and Rust API.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -22,11 +22,44 @@ pub enum Error {
     #[error("no pending elevation handoff for install `{0}`")]
     MissingHandoff(String),
 
-    #[error("recovery action `{0}` is not supported; use `abandon`, `rollback`, or `resume`")]
-    UnsupportedRecoveryAction(String),
-
     #[error("`resume` requires the software id of the crashed install")]
     MissingSoftwareId,
+}
+
+impl Error {
+    /// A stable, locale-independent code the WebView can branch on.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Larder(error) => larder_code(error),
+            Self::UnknownSoftware(_) => "unknownSoftware",
+            Self::UnknownApproval(_) => "unknownApproval",
+            Self::MissingHandoff(_) => "missingHandoff",
+            Self::MissingSoftwareId => "missingSoftwareId",
+        }
+    }
+}
+
+fn larder_code(error: &larder::Error) -> &'static str {
+    use larder::Error;
+    match error {
+        Error::Cancelled | Error::UserCancelled => "cancelled",
+        Error::ApprovalDenied { .. } => "approvalDenied",
+        Error::RiskDenied { .. } => "riskDenied",
+        Error::DowngradeDenied { .. } => "downgradeDenied",
+        Error::Elevation(_) => "elevation",
+        Error::RebootRequired => "rebootRequired",
+        Error::AlreadyInstalled { .. } => "alreadyInstalled",
+        Error::Locked { .. } => "rootLocked",
+        Error::RecoveryRequired { .. } => "recoveryRequired",
+        Error::UnsupportedInstaller { .. } => "unsupportedInstaller",
+        Error::Signature { .. }
+        | Error::InvalidSha256 { .. }
+        | Error::VerifyMismatch { .. }
+        | Error::SizeMismatch { .. } => "verificationFailed",
+        Error::Source(_) => "source",
+        Error::Fetch(_) => "fetch",
+        _ => "larder",
+    }
 }
 
 impl Serialize for Error {
@@ -34,6 +67,9 @@ impl Serialize for Error {
     where
         S: Serializer,
     {
-        serializer.serialize_str(self.to_string().as_ref())
+        let mut state = serializer.serialize_struct("Error", 2)?;
+        state.serialize_field("code", self.code())?;
+        state.serialize_field("message", &self.to_string())?;
+        state.end()
     }
 }
