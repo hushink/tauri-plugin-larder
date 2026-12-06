@@ -18,7 +18,7 @@ tauri-build = { version = "2.8.0", default-features = false, features = [] }
 [dependencies]
 async-trait = "0.1"
 directories = "6"
-larder-shaul = "0.6.0"
+larder-shaul = "0.8.0"
 runas = "1.2"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
